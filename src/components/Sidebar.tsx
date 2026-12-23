@@ -5,13 +5,9 @@ import {PathIcon, ZamailLogoMark} from './Icons';
 interface SidebarProps {
   mail: MailItem[];
   view: ViewKey;
-  selectedApp: string;
-  query: string;
   user: AuthUser | null;
   hasToken: boolean;
-  onQueryChange: (value: string) => void;
   onSelectView: (view: ViewKey) => void;
-  onSelectApp: (app: string) => void;
   onSimulateOtp: () => void;
   onOpenAria: () => void;
   onOpenAccount: () => void;
@@ -21,19 +17,14 @@ interface SidebarProps {
 export function Sidebar({
   mail,
   view,
-  selectedApp,
-  query,
   user,
   hasToken,
-  onQueryChange,
   onSelectView,
-  onSelectApp,
   onSimulateOtp,
   onOpenAria,
   onOpenAccount,
   onCloseDrawer,
 }: SidebarProps) {
-  const apps = Array.from(new Set(mail.filter((m) => m.cat !== 'sent').map((m) => m.app)));
   const accountLabel = user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
   const accountInitial = (accountLabel[0] || 'Z').toUpperCase();
 
@@ -43,67 +34,53 @@ export function Sidebar({
   };
 
   return (
-    <aside className="zm-aside">
-      <div className="zm-logo">
+    <aside>
+      <div className="logo">
         <ZamailLogoMark />
         ZAMAIL
       </div>
 
-      <input
-        className="zm-search"
-        value={query}
-        onChange={(e) => onQueryChange(e.target.value)}
-        placeholder="⌕ Cari email"
-        aria-label="Cari email"
-      />
-
-      {VIEWS.map(({key, label}) => {
-        const unreadCount = mail.filter((m) => isInView(m, key) && m.unread).length;
-        const [path, color] = ICON_PATHS[key];
-        return (
-          <button
-            key={key}
-            type="button"
-            className={`zm-nav ${key === view ? 'on' : ''}`}
-            onClick={() => handleAction(() => onSelectView(key))}
-          >
-            <i style={{color}}>
-              <PathIcon d={path} />
-            </i>
-            {label}
-            <span>{unreadCount || ''}</span>
-          </button>
-        );
-      })}
-
-      <button
-        type="button"
-        className="zm-nav zm-sim"
-        onClick={() => handleAction(onSimulateOtp)}
-      >
-        <i>＋</i>
-        Simulasi OTP
-      </button>
-
-      <div className="zm-recent">
-        Aplikasi saya
-        <div>
-          {apps.map((appName) => (
+      <div id="nav" style={{display: 'contents'}}>
+        {VIEWS.map(({key, label}) => {
+          const unreadCount = mail.filter((m) => isInView(m, key) && m.unread).length;
+          const [path, color] = ICON_PATHS[key];
+          return (
             <button
-              key={appName}
+              key={key}
               type="button"
-              onClick={() => handleAction(() => onSelectApp(appName))}
+              className={`nav ${key === view ? 'on' : ''}`}
+              title={label}
+              aria-label={label}
+              onClick={() => handleAction(() => onSelectView(key))}
             >
-              {selectedApp === appName ? '● ' : ''}
-              {appName}
+              <i style={{color}}>
+                <PathIcon d={path} />
+              </i>
+              <em>{label}</em>
+              <span>{unreadCount || ''}</span>
             </button>
-          ))}
-        </div>
+          );
+        })}
       </div>
 
       <button
         type="button"
-        className="zm-aria"
+        className="nav"
+        id="sim"
+        title="Simulasi OTP"
+        aria-label="Simulasi OTP"
+        onClick={() => handleAction(onSimulateOtp)}
+      >
+        <i>＋</i>
+        <em>Simulasi OTP</em>
+      </button>
+
+      <button
+        type="button"
+        className="aria"
+        id="aria"
+        title="Aria - Asisten ringkasan email"
+        aria-label="Ringkasan Aria"
         onClick={() => handleAction(onOpenAria)}
       >
         <i>✦</i>
@@ -114,10 +91,11 @@ export function Sidebar({
       </button>
 
       <div
-        className="zm-me cursor-pointer"
+        className="me"
         role="button"
         tabIndex={0}
         aria-label="Akun saya dan pengaturan API"
+        title="Akun saya"
         onClick={() => handleAction(onOpenAccount)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -127,7 +105,7 @@ export function Sidebar({
         }}
       >
         <i>{accountInitial}</i>
-        <span className="truncate">{accountLabel}</span>
+        <span>{accountLabel}</span>
       </div>
     </aside>
   );

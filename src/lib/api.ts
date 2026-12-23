@@ -120,6 +120,23 @@ export function normalizeMailItem(raw: Record<string, unknown>): MailItem {
   const amtRaw = raw.amt ?? raw.amount;
   const pRaw = raw.p ?? raw.progress;
 
+  const filesRaw = raw.files ?? raw.attachments;
+  const linksRaw = raw.links;
+  const files = Array.isArray(filesRaw)
+    ? filesRaw
+        .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
+        .map((f) => ({
+          k: String(f.k ?? f.key ?? ''),
+          name: String(f.name ?? 'file'),
+          type: String(f.type ?? 'application/octet-stream'),
+          size: Number(f.size ?? 0),
+        }))
+        .filter((f) => Boolean(f.k))
+    : undefined;
+  const links = Array.isArray(linksRaw)
+    ? linksRaw.map((l) => String(l)).filter((l) => /^https?:\/\//i.test(l))
+    : undefined;
+
   return {
     id: Number(raw.id ?? 0),
     cat,
@@ -141,6 +158,8 @@ export function normalizeMailItem(raw: Record<string, unknown>): MailItem {
     del: toBool(raw.del ?? raw.is_deleted, false),
     spam: toBool(raw.spam ?? raw.is_spam, false),
     like: toBool(raw.like ?? raw.is_liked, false),
+    files: files && files.length > 0 ? files : undefined,
+    links: links && links.length > 0 ? links : undefined,
   };
 }
 

@@ -12,6 +12,21 @@ export type ViewKey =
   | 'arc'
   | 'trash';
 
+export interface AttachmentFileMeta {
+  k: string;
+  name: string;
+  type: string;
+  size: number;
+}
+
+export interface DraftAttachmentFile {
+  k?: string;
+  name: string;
+  type: string;
+  size: number;
+  blob?: Blob;
+}
+
 export interface MailItem {
   id: number;
   cat: MailCategory;
@@ -28,6 +43,8 @@ export interface MailItem {
   del?: boolean;
   spam?: boolean;
   like?: boolean;
+  files?: AttachmentFileMeta[];
+  links?: string[];
 }
 
 export interface AuthUser {
@@ -38,7 +55,14 @@ export interface AuthUser {
 
 export type ModalState =
   | { type: 'none' }
-  | { type: 'compose'; to: string; subject: string; body: string }
+  | {
+      type: 'compose';
+      to: string;
+      subject: string;
+      body: string;
+      files?: AttachmentFileMeta[];
+      links?: string[];
+    }
   | { type: 'move'; id: number }
   | { type: 'aria' }
   | { type: 'account'; tab?: 'auth' | 'ingest' };

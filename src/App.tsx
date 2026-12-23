@@ -3,6 +3,7 @@ import {PathIcon} from './components/Icons';
 import {MailCard} from './components/MailCard';
 import {MailDetail} from './components/MailDetail';
 import {Modals} from './components/Modals';
+import {RightRail} from './components/RightRail';
 import {Sidebar} from './components/Sidebar';
 import {
   CATEGORY_META,
@@ -29,13 +30,21 @@ import {
   testIngest,
   verifySession,
 } from './lib/api';
-import {AuthUser, BoardCategory, MailItem, ModalState, ViewKey} from './types';
+import {AttachmentFileMeta, AuthUser, BoardCategory, MailItem, ModalState, ViewKey} from './types';
 
 const MOBILE_NAV: Array<{key: ViewKey; label: string}> = [
   {key: 'inbox', label: 'Masuk'},
   {key: 'otp', label: 'OTP'},
   {key: 'upd', label: 'Pembaruan'},
   {key: 'fin', label: 'Keuangan'},
+];
+
+const CAT_BAR: Array<{key: ViewKey; label: string}> = [
+  {key: 'inbox', label: 'Semua'},
+  {key: 'otp', label: 'OTP'},
+  {key: 'upd', label: 'Pembaruan'},
+  {key: 'fin', label: 'Keuangan'},
+  {key: 'star', label: 'Berbintang'},
 ];
 
 export default function App() {
@@ -54,21 +63,31 @@ export default function App() {
   const [currentId, setCurrentId] = useState<number | null>(null);
   const [readIds, setReadIds] = useState<number[]>([]);
   const [isFresh, setIsFresh] = useState(false);
+  const [openOriginRect, setOpenOriginRect] = useState<DOMRect | null>(null);
+  const [freshCardId, setFreshCardId] = useState<number | null>(null);
+  const [bellRinging, setBellRinging] = useState(false);
+  const [fabLow, setFabLow] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>({type: 'none'});
   const [toastMsg, setToastMsg] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  const toastTimer = useRef<number | null>(null);
+  const appRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const lastScrollRef = useRef(0);
+  const prevViewPosRef = useRef(0);
+  const enterTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const freshTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToastMsg(message);
     setToastVisible(true);
-    if (toastTimer.current) {
-      window.clearTimeout(toastTimer.current);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
     }
-    toastTimer.current = window.setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
       setToastVisible(false);
     }, 2400);
   }, []);
@@ -99,7 +118,7 @@ export default function App() {
       if (!activeToken) {
         setMail([]);
         setApiError('');
-        return;
+        return [];
       }
       setLoading(true);
       setApiError('');
@@ -127,8 +146,10 @@ export default function App() {
         } catch {
           // settings.php optional if user has no API key configured yet
         }
+        return items;
       } catch (err) {
         handleApiFailure(err, 'Gagal memuat data dari server.');
+        return [];
       } finally {
         setLoading(false);
       }
@@ -144,16 +165,35 @@ export default function App() {
     }
   }, [token, syncFromServer]);
 
+  // Directional view entrance animation (.enter + --dx)
+  useEffect(() => {
+    if (currentId !== null) return;
+    const appEl = appRef.current;
+    if (!appEl) return;
+    const nextPos = VIEWS.findIndex((v) => v.key === view);
+    const dx = nextPos > prevViewPosRef.current ? '28px' : nextPos < prevViewPosRef.current ? '-28px' : '0px';
+    prevViewPosRef.current = nextPos;
+    appEl.style.setProperty('--dx', dx);
+    appEl.classList.remove('enter');
+    void appEl.offsetWidth;
+    appEl.classList.add('enter');
+    if (enterTimerRef.current) window.clearTimeout(enterTimerRef.current);
+    enterTimerRef.current = window.setTimeout(() => {
+      appEl.classList.remove('enter');
+    }, 1100);
+  }, [view, selectedApp, unreadOnly, query, currentId]);
+
   const copyText = useCallback(
-    (text: string, successMsg: string) => {
+    (text: string, successMsg: string): boolean => {
       if (navigator.clipboard) {
         navigator.clipboard.writeText(text).then(
           () => showToast(successMsg),
           () => showToast('Gagal menyalin')
         );
-      } else {
-        showToast('Salin tidak didukung browser ini');
+        return true;
       }
+      showToast('Salin tidak didukung browser ini');
+      return false;
     },
     [showToast]
   );
@@ -164,16 +204,16 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Subtle ripple effect on interactive controls
+  // Ripple effect matching zamail new.html (.rip)
   useEffect(() => {
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      const el = target?.closest('button, [data-card="true"]') as HTMLElement | null;
+      const el = target?.closest('button, .card') as HTMLElement | null;
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const size = Math.max(rect.width, rect.height) * 2;
       const rip = document.createElement('span');
-      rip.className = 'zm-rip';
+      rip.className = 'rip';
       rip.style.width = `${size}px`;
       rip.style.height = `${size}px`;
       rip.style.left = `${e.clientX - rect.left - size / 2}px`;
@@ -210,7 +250,7 @@ export default function App() {
     };
   }, [modal.type, currentId, drawerOpen]);
 
-  // Close drawer when switching to desktop/tablet viewport
+  // Close drawer when leaving mobile viewport
   useEffect(() => {
     const mq = window.matchMedia('(max-width:700px),(max-width:950px) and (max-height:500px)');
     const onChange = () => {
@@ -219,6 +259,11 @@ export default function App() {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  const apps = useMemo(
+    () => Array.from(new Set(mail.filter((m) => m.cat !== 'sent').map((m) => m.app))),
+    [mail]
+  );
 
   const shown = useMemo(() => {
     const q = query.toLowerCase();
@@ -276,7 +321,12 @@ export default function App() {
     }
   };
 
-  const openMail = (id: number) => {
+  const openMail = (id: number, el?: HTMLElement) => {
+    if (el) {
+      setOpenOriginRect(el.getBoundingClientRect());
+    } else {
+      setOpenOriginRect(null);
+    }
     if (currentId === null) {
       setReadIds(shown.map((x) => x.id));
       try {
@@ -386,11 +436,14 @@ export default function App() {
     showToast('Email dipindahkan');
   };
 
-  const handleSend = async (to: string, subject: string, body: string) => {
-    if (!to || !subject) {
-      showToast('Isi Kepada dan Subjek');
-      return;
-    }
+  const handleSend = async (
+    to: string,
+    subject: string,
+    body: string,
+    files: AttachmentFileMeta[],
+    links: string[],
+    savedLocally: boolean
+  ) => {
     if (!token) {
       showToast('Silakan masuk terlebih dahulu');
       setModal({type: 'account', tab: 'auth'});
@@ -398,28 +451,52 @@ export default function App() {
     }
     setBusy(true);
     try {
-      const created = await saveItem(token, {
-        action: 'create',
-        item: {
-          cat: 'sent',
-          app: to,
-          title: subject,
-          body,
-          t: Date.now(),
-          unread: false,
-        },
-      });
+      const itemPayload: Partial<MailItem> = {
+        cat: 'sent',
+        app: to,
+        title: subject,
+        body,
+        t: Date.now(),
+        unread: false,
+        files: files.length > 0 ? files : undefined,
+        links: links.length > 0 ? links : undefined,
+      };
+      const created = await saveItem(token, {action: 'create', item: itemPayload});
       if (created) {
-        setMail((prev) => [created, ...prev]);
+        setMail((prev) => [
+          {
+            ...created,
+            files: created.files ?? (files.length > 0 ? files : undefined),
+            links: created.links ?? (links.length > 0 ? links : undefined),
+          },
+          ...prev,
+        ]);
       } else {
         await syncFromServer(token);
       }
       setModal({type: 'none'});
-      showToast('Email terkirim');
+      showToast(
+        savedLocally
+          ? 'Email terkirim'
+          : 'Terkirim, tapi lampiran tidak tersimpan permanen'
+      );
     } catch (err) {
       handleApiFailure(err, 'Gagal mengirim email.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const triggerNewOtpEffects = (newId: number | null) => {
+    setBellRinging(false);
+    window.requestAnimationFrame(() => {
+      setBellRinging(true);
+      window.setTimeout(() => setBellRinging(false), 750);
+    });
+    if (newId !== null) {
+      setFreshCardId(newId);
+      if (freshTimerRef.current) window.clearTimeout(freshTimerRef.current);
+      freshTimerRef.current = window.setTimeout(() => setFreshCardId(null), 1500);
     }
   };
 
@@ -442,11 +519,17 @@ export default function App() {
       });
       saveApiKey(key);
       setApiKey(key);
+      let newestId: number | null = null;
       if (token) {
-        await syncFromServer(token);
+        const items = await syncFromServer(token);
+        const latestOtp = items
+          .filter((m) => m.cat === 'otp')
+          .sort((a, b) => b.t - a.t)[0];
+        newestId = latestOtp ? latestOtp.id : null;
       }
       setNow(Date.now());
-      showToast('Ingest OTP berhasil dikirim');
+      triggerNewOtpEffects(newestId);
+      showToast('OTP baru masuk');
     } catch (err) {
       handleApiFailure(err, 'Gagal menguji ingest API.');
     } finally {
@@ -624,13 +707,13 @@ export default function App() {
     : 'Belum ada email di sini.';
 
   const renderEmptyState = (showAction: boolean) => (
-    <div className="zm-empty">
+    <div className="empty">
       <div>{emptyMessage}</div>
       {showAction && (!token || apiError) && !loading && (
         <button
           type="button"
-          className="zm-add"
-          style={{margin: '12px auto 0', display: 'inline-block'}}
+          className="add"
+          style={{marginTop: '12px'}}
           onClick={() => setModal({type: 'account', tab: 'auth'})}
         >
           Masuk / Pengaturan API
@@ -639,27 +722,42 @@ export default function App() {
     </div>
   );
 
+  const handleMainScroll = () => {
+    const el = mainRef.current;
+    if (!el) return;
+    const y = el.scrollTop;
+    if (Math.abs(y - lastScrollRef.current) < 8) return;
+    setFabLow(y > lastScrollRef.current && y > 60);
+    lastScrollRef.current = y;
+  };
+
   return (
-    <div className={`zm-app ${drawerOpen ? 'drawer' : ''} ${currentMail ? 'is-reading' : ''}`}>
+    <div
+      ref={appRef}
+      className={`app ${drawerOpen ? 'drawer' : ''} ${currentMail ? 'is-reading' : ''}`}
+    >
       {/* Mobile top bar */}
-      <div className="zm-mbar">
+      <div id="mbar">
         <button
           type="button"
+          id="menu"
           aria-label="Menu"
           onClick={() => setDrawerOpen(true)}
         >
           ☰
         </button>
-        <input
-          className="zm-search"
-          value={query}
-          onChange={(e) => handleQueryChange(e.target.value)}
-          placeholder="⌕ Cari email"
-          aria-label="Cari email"
-        />
+        <span id="slot">
+          <input
+            className="search"
+            value={query}
+            onChange={(e) => handleQueryChange(e.target.value)}
+            placeholder="⌕ Cari email"
+            aria-label="Cari email"
+          />
+        </span>
         <button
           type="button"
-          className="zm-maria"
+          id="maria"
           aria-label="Ringkasan Aria"
           onClick={() => setModal({type: 'aria'})}
         >
@@ -668,19 +766,15 @@ export default function App() {
       </div>
 
       {/* Mobile drawer scrim */}
-      <div className="zm-scrim" onClick={() => setDrawerOpen(false)} />
+      <div id="scrim" onClick={() => setDrawerOpen(false)} />
 
-      {/* Sidebar */}
+      {/* Left icon rail / mobile drawer */}
       <Sidebar
         mail={mail}
         view={view}
-        selectedApp={selectedApp}
-        query={query}
         user={user}
         hasToken={Boolean(token)}
-        onQueryChange={handleQueryChange}
         onSelectView={handleSelectView}
-        onSelectApp={handleSelectApp}
         onSimulateOtp={handleSimulateOtp}
         onOpenAria={() => setModal({type: 'aria'})}
         onOpenAccount={() => setModal({type: 'account', tab: 'auth'})}
@@ -688,14 +782,37 @@ export default function App() {
       />
 
       {/* Main workspace */}
-      <main className={`zm-main ${currentMail ? 'reading' : ''}`}>
+      <main
+        ref={mainRef}
+        className={currentMail ? 'reading' : ''}
+        onScroll={handleMainScroll}
+      >
         {!currentMail ? (
           <>
-            <header className="zm-header">
-              <div className="zm-hi">✉</div>
-              <div>
-                <h1>{viewTitle}</h1>
-                <small>
+            <header>
+              <div id="slotm">
+                <input
+                  className="search"
+                  id="q"
+                  value={query}
+                  onChange={(e) => handleQueryChange(e.target.value)}
+                  placeholder="⌕ Cari email"
+                  aria-label="Cari email"
+                />
+              </div>
+              <div className="ttl">
+                <h1 id="title">
+                  {view === 'inbox' ? (
+                    <>
+                      Semua pesanmu,
+                      <br />
+                      satu tempat
+                    </>
+                  ) : (
+                    viewTitle
+                  )}
+                </h1>
+                <small id="sub">
                   {shown.length} email ·{' '}
                   <em>
                     {view === 'fin'
@@ -706,14 +823,16 @@ export default function App() {
               </div>
               <button
                 type="button"
-                className="zm-add"
+                className="add"
+                id="write"
                 onClick={() => setModal({type: 'compose', to: '', subject: '', body: ''})}
               >
                 ＋ Tulis Email
               </button>
               <button
                 type="button"
-                className={`zm-bell ${hasUnread ? 'new' : ''}`}
+                className={`bell ${hasUnread ? 'new' : ''} ${bellRinging ? 'ring' : ''}`}
+                id="bell"
                 aria-label="Notifikasi"
                 onClick={() => void handleMarkAllRead()}
               >
@@ -721,12 +840,42 @@ export default function App() {
               </button>
             </header>
 
-            <div className="zm-tools">
-              <button type="button" onClick={handleShare}>
+            <div className="cats" id="cats">
+              {CAT_BAR.map(({key, label}) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={key === view ? 'on' : ''}
+                  onClick={() => handleSelectView(key)}
+                >
+                  <i>
+                    <PathIcon d={ICON_PATHS[key][0]} />
+                  </i>
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div id="chips">
+              {apps.map((appName) => (
+                <button
+                  key={appName}
+                  type="button"
+                  className={selectedApp === appName ? 'on' : ''}
+                  onClick={() => handleSelectApp(appName)}
+                >
+                  {appName}
+                </button>
+              ))}
+            </div>
+
+            <div className="tools">
+              <button type="button" id="share" onClick={handleShare}>
                 ↗ Bagikan
               </button>
               <button
                 type="button"
+                id="filter"
                 className={unreadOnly ? 'on' : ''}
                 onClick={() => setUnreadOnly((prev) => !prev)}
               >
@@ -734,54 +883,57 @@ export default function App() {
               </button>
             </div>
 
-            <div className="zm-board">
+            <div className="board" id="board">
               {boardColumns ? (
                 boardColumns.map((colKey, colIdx) => {
                   const items = shown.filter((m) => m.cat === colKey);
-                  const meta = CATEGORY_META[colKey];
                   return (
-                    <section
-                      key={colKey}
-                      className={`zm-col ${colKey === 'fin' ? 'done' : ''}`}
-                    >
-                      <div
-                        className="zm-pill"
-                        style={{background: meta.bg, color: meta.fg}}
-                      >
-                        ● {meta.name}
+                    <section key={colKey}>
+                      <div className="pill">
+                        {CATEGORY_META[colKey].name}
                         <b>{items.length}</b>
                       </div>
-                      {items.length > 0
-                        ? items.map((item, idx) => (
+                      {items.length > 0 ? (
+                        <div className="grid">
+                          {items.map((item, idx) => (
                             <MailCard
                               key={item.id}
                               mail={item}
                               index={idx}
                               now={now}
+                              isFresh={freshCardId === item.id}
                               onOpen={openMail}
                               onToggleStar={handleToggleStar}
                               onCopyOtp={(code) => copyText(code, 'Kode OTP disalin')}
                             />
-                          ))
-                        : renderEmptyState(colIdx === 0)}
+                          ))}
+                        </div>
+                      ) : (
+                        renderEmptyState(colIdx === 0)
+                      )}
                     </section>
                   );
                 })
               ) : (
-                <section className="zm-col list">
-                  {shown.length > 0
-                    ? shown.map((item, idx) => (
+                <section>
+                  {shown.length > 0 ? (
+                    <div className="grid">
+                      {shown.map((item, idx) => (
                         <MailCard
                           key={item.id}
                           mail={item}
                           index={idx}
                           now={now}
+                          isFresh={freshCardId === item.id}
                           onOpen={openMail}
                           onToggleStar={handleToggleStar}
                           onCopyOtp={(code) => copyText(code, 'Kode OTP disalin')}
                         />
-                      ))
-                    : renderEmptyState(true)}
+                      ))}
+                    </div>
+                  ) : (
+                    renderEmptyState(true)
+                  )}
                 </section>
               )}
             </div>
@@ -792,8 +944,9 @@ export default function App() {
             ids={readIds}
             now={now}
             isFresh={isFresh}
+            openOriginRect={openOriginRect}
             onBack={() => setCurrentId(null)}
-            onNavigate={openMail}
+            onNavigate={(id) => openMail(id)}
             onArchive={handleArchive}
             onSpam={handleSpam}
             onDelete={handleDelete}
@@ -805,7 +958,14 @@ export default function App() {
               setModal({type: 'compose', to: m.app, subject: `Re: ${m.title}`, body: ''})
             }
             onForward={(m) =>
-              setModal({type: 'compose', to: '', subject: `Fwd: ${m.title}`, body: m.body})
+              setModal({
+                type: 'compose',
+                to: '',
+                subject: `Fwd: ${m.title}`,
+                body: m.body,
+                files: m.files,
+                links: m.links,
+              })
             }
             onCopyOtp={(code) => copyText(code, 'Kode OTP disalin')}
             onGoToView={(v) => {
@@ -817,8 +977,20 @@ export default function App() {
         )}
       </main>
 
+      {/* Right rail (#side, desktop >= 1200px) */}
+      <RightRail
+        mail={mail}
+        apps={apps}
+        selectedApp={selectedApp}
+        user={user}
+        hasToken={Boolean(token)}
+        onSelectApp={handleSelectApp}
+        onOpenAria={() => setModal({type: 'aria'})}
+        onOpenAccount={() => setModal({type: 'account', tab: 'auth'})}
+      />
+
       {/* Mobile bottom nav */}
-      <nav className="zm-bnav" aria-label="Navigasi utama">
+      <nav id="bnav" aria-label="Navigasi utama">
         {MOBILE_NAV.map(({key, label}) => {
           const unreadCount = mail.filter((m) => isInView(m, key) && m.unread).length;
           return (
@@ -841,7 +1013,8 @@ export default function App() {
       {/* Mobile compose FAB */}
       <button
         type="button"
-        className="zm-add zm-fab"
+        id="fab"
+        className={`add ${fabLow ? 'low' : ''}`}
         onClick={() => setModal({type: 'compose', to: '', subject: '', body: ''})}
       >
         ✎ Tulis
@@ -857,7 +1030,8 @@ export default function App() {
         authError={apiError}
         busy={busy}
         onClose={() => setModal({type: 'none'})}
-        onSend={(to, subject, body) => void handleSend(to, subject, body)}
+        onToast={showToast}
+        onSend={handleSend}
         onMove={handleMove}
         onLogin={handleLogin}
         onRegister={handleRegister}
@@ -869,7 +1043,7 @@ export default function App() {
       />
 
       {/* Toast */}
-      <div className={`zm-toast ${toastVisible ? 'show' : ''}`} role="status">
+      <div className={`toast ${toastVisible ? 'show' : ''}`} id="toast" role="status">
         {toastMsg}
       </div>
     </div>

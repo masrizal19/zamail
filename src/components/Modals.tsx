@@ -1,7 +1,32 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {CATEGORY_META, formatRupiah} from '../data';
 import {API_BASE_URL} from '../lib/api';
-import {AuthUser, BoardCategory, MailItem, ModalState} from '../types';
+import {
+  fileKind,
+  formatBytes,
+  MAX_ATTACHMENT_BYTES,
+  normalizeAttachmentLink,
+  putFile,
+} from '../lib/attachments';
+import {
+  AttachmentFileMeta,
+  AuthUser,
+  BoardCategory,
+  DraftAttachmentFile,
+  MailItem,
+  ModalState,
+} from '../types';
+
+const FILE_PICKERS: Array<{label: string; accept: string}> = [
+  {
+    label: '📄 Dokumen',
+    accept: '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.rtf,.odt,.json',
+  },
+  {label: '🖼️ Gambar', accept: 'image/*'},
+  {label: '🎵 Audio', accept: 'audio/*'},
+  {label: '🎬 Video', accept: 'video/*'},
+  {label: '📦 File lain', accept: ''},
+];
 
 interface ModalsProps {
   modal: ModalState;
@@ -12,7 +37,15 @@ interface ModalsProps {
   authError: string;
   busy: boolean;
   onClose: () => void;
-  onSend: (to: string, subject: string, body: string) => void;
+  onToast: (message: string) => void;
+  onSend: (
+    to: string,
+    subject: string,
+    body: string,
+    files: AttachmentFileMeta[],
+    links: string[],
+    savedLocally: boolean
+  ) => Promise<void>;
   onMove: (id: number, target: BoardCategory) => void;
   onLogin: (email: string, password: string) => Promise<void>;
   onRegister: (name: string, email: string, password: string) => Promise<void>;
@@ -35,6 +68,7 @@ export function Modals({
   authError,
   busy,
   onClose,
+  onToast,
   onSend,
   onMove,
   onLogin,
@@ -48,6 +82,12 @@ export function Modals({
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [draftFiles, setDraftFiles] = useState<DraftAttachmentFile[]>([]);
+  const [draftLinks, setDraftLinks] = useState<string[]>([]);
+  const [linkInput, setLinkInput] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [savingFiles, setSavingFiles] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [tab, setTab] = useState<'auth' | 'ingest'>('auth');
   const [isRegisterMode, setIsRegisterMode] = useState(false);
@@ -67,6 +107,10 @@ export function Modals({
       setTo(modal.to);
       setSubject(modal.subject);
       setBody(modal.body);
+      setDraftFiles(modal.files ? [...modal.files] : []);
+      setDraftLinks(modal.links ? [...modal.links] : []);
+      setLinkInput('');
+      setIsDragging(false);
     } else if (modal.type === 'account') {
       setTab(modal.tab ?? 'auth');
       setTokenInput(token);
@@ -74,6 +118,82 @@ export function Modals({
       setPasswordInput('');
     }
   }, [modal, token, apiKey]);
+
+  const previewUrls = useMemo(() => {
+    return draftFiles.map((f) =>
+      /^image\//.test(f.type) && f.blob ? URL.createObjectURL(f.blob) : ''
+    );
+  }, [draftFiles]);
+
+  useEffect(() => {
+    return () => {
+      previewUrls.forEach((u) => {
+        if (u) URL.revokeObjectURL(u);
+      });
+    };
+  }, [previewUrls]);
+
+  const addFiles = (list: FileList | null) => {
+    if (!list) return;
+    const accepted: DraftAttachmentFile[] = [];
+    for (const f of Array.from(list)) {
+      if (f.size > MAX_ATTACHMENT_BYTES) {
+        onToast(`${f.name} lebih dari 25 MB`);
+        continue;
+      }
+      accepted.push({name: f.name, type: f.type, size: f.size, blob: f});
+    }
+    if (accepted.length > 0) {
+      setDraftFiles((prev) => [...prev, ...accepted]);
+    }
+  };
+
+  const addLink = (rawValue: string): string | null | 'empty' => {
+    if (!rawValue.trim()) return 'empty';
+    const normalized = normalizeAttachmentLink(rawValue);
+    if (!normalized) {
+      onToast('Link tidak valid');
+      return null;
+    }
+    setDraftLinks((prev) => [...prev, normalized]);
+    setLinkInput('');
+    return normalized;
+  };
+
+  const handleComposeSend = async () => {
+    if (savingFiles || busy) return;
+    const trimmedTo = to.trim();
+    const trimmedSubj = subject.trim();
+    if (!trimmedTo || !trimmedSubj) {
+      onToast('Isi Kepada dan Subjek');
+      return;
+    }
+    let finalLinks = [...draftLinks];
+    if (linkInput.trim()) {
+      const added = addLink(linkInput);
+      if (added === null) return;
+      if (added !== 'empty') {
+        finalLinks = [...finalLinks, added];
+      }
+    }
+
+    setSavingFiles(true);
+    let savedLocally = true;
+    const metas: AttachmentFileMeta[] = [];
+    try {
+      for (const f of draftFiles) {
+        const k = f.k || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        if (f.blob) {
+          const ok = await putFile(k, f.blob);
+          if (!ok) savedLocally = false;
+        }
+        metas.push({k, name: f.name, type: f.type, size: f.size});
+      }
+      await onSend(trimmedTo, trimmedSubj, body, metas, finalLinks, savedLocally);
+    } finally {
+      setSavingFiles(false);
+    }
+  };
 
   const activeMail = mail.filter((m) => !m.del);
   const finMail = activeMail.filter((m) => m.cat === 'fin');
@@ -84,12 +204,32 @@ export function Modals({
 
   return (
     <div
-      className={`zm-veil ${modal.type !== 'none' ? 'show' : ''}`}
+      className={`veil ${modal.type !== 'none' ? 'show' : ''}`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
+      onDragOver={(e) => {
+        if (modal.type !== 'compose') return;
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (modal.type !== 'compose') return;
+        e.preventDefault();
+        setIsDragging(false);
+      }}
+      onDrop={(e) => {
+        if (modal.type !== 'compose') return;
+        e.preventDefault();
+        setIsDragging(false);
+        addFiles(e.dataTransfer.files);
+      }}
     >
-      <div className="zm-modal" role="dialog" aria-modal="true">
+      <div
+        className={`modal ${modal.type === 'compose' && isDragging ? 'drop' : ''}`}
+        role="dialog"
+        aria-modal="true"
+      >
         {modal.type === 'compose' && (
           <>
             <h2>Tulis email</h2>
@@ -105,17 +245,105 @@ export function Modals({
               onChange={(e) => setSubject(e.target.value)}
             />
             <textarea
-              rows={7}
+              rows={5}
               placeholder="Tulis pesan"
               value={body}
               onChange={(e) => setBody(e.target.value)}
             />
-            <div className="zm-acts">
+
+            <div className="pick">
+              {FILE_PICKERS.map((picker) => (
+                <button
+                  key={picker.label}
+                  type="button"
+                  onClick={() => {
+                    if (!fileInputRef.current) return;
+                    fileInputRef.current.accept = picker.accept;
+                    fileInputRef.current.click();
+                  }}
+                >
+                  {picker.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="linkrow">
+              <input
+                inputMode="url"
+                placeholder="Tempel link (https://…)"
+                value={linkInput}
+                onChange={(e) => setLinkInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addLink(linkInput);
+                  }
+                }}
+              />
+              <button type="button" onClick={() => addLink(linkInput)}>
+                Tambah
+              </button>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                addFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+
+            <div className="atts">
+              {draftFiles.map((f, i) => {
+                const [emoji, label] = fileKind(f);
+                const thumb = previewUrls[i];
+                return (
+                  <div className="att" key={`${f.name}-${i}`}>
+                    <span className="ai">{thumb ? <img src={thumb} alt="" /> : emoji}</span>
+                    <span>
+                      {f.name}
+                      <small>
+                        {label} · {formatBytes(f.size)}
+                      </small>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Hapus lampiran"
+                      onClick={() => setDraftFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })}
+
+              {draftLinks.map((u, i) => (
+                <div className="att" key={`${u}-${i}`}>
+                  <span className="ai">🔗</span>
+                  <span>
+                    {u}
+                    <small>Link</small>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Hapus link"
+                    onClick={() => setDraftLinks((prev) => prev.filter((_, idx) => idx !== i))}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="acts">
               <button
                 type="button"
-                className="zm-add"
-                disabled={busy}
-                onClick={() => onSend(to.trim(), subject.trim(), body)}
+                className="add"
+                disabled={busy || savingFiles}
+                onClick={() => void handleComposeSend()}
               >
                 Kirim
               </button>
@@ -129,7 +357,7 @@ export function Modals({
         {modal.type === 'move' && (
           <>
             <h2>Pindahkan ke</h2>
-            <div className="zm-acts">
+            <div className="acts">
               {(Object.keys(CATEGORY_META) as BoardCategory[]).map((key) => (
                 <button
                   key={key}
@@ -150,10 +378,10 @@ export function Modals({
         {modal.type === 'aria' && (
           <>
             <h2>Ringkasan Aria</h2>
-            <div className="zm-body">
+            <div className="body">
               {`Belum dibaca: ${unreadCount} email\nPemasukan: ${formatRupiah(income)}\nPengeluaran: ${formatRupiah(expense)}\nSaldo: ${formatRupiah(balance)}`}
             </div>
-            <div className="zm-acts">
+            <div className="acts">
               <button type="button" onClick={onClose}>
                 Tutup
               </button>
@@ -164,17 +392,17 @@ export function Modals({
         {modal.type === 'account' && (
           <>
             <h2>Akun & API ZAMAIL</h2>
-            <div className="zm-acts">
+            <div className="acts">
               <button
                 type="button"
-                className={tab === 'auth' ? 'zm-add' : ''}
+                className={tab === 'auth' ? 'add' : ''}
                 onClick={() => setTab('auth')}
               >
                 Autentikasi
               </button>
               <button
                 type="button"
-                className={tab === 'ingest' ? 'zm-add' : ''}
+                className={tab === 'ingest' ? 'add' : ''}
                 onClick={() => setTab('ingest')}
               >
                 Kelola & Uji Ingest
@@ -182,14 +410,14 @@ export function Modals({
             </div>
 
             {authError && (
-              <div className="zm-body" style={{color: '#c92a42'}}>
+              <div className="body" style={{color: '#b4233b'}}>
                 {authError}
               </div>
             )}
 
             {tab === 'auth' && (
               <>
-                <div className="zm-body">
+                <div className="body">
                   {`Endpoint: ${API_BASE_URL}\nStatus: ${
                     token
                       ? `Terhubung${user?.email ? ` (${user.email})` : ''}`
@@ -218,10 +446,10 @@ export function Modals({
                       value={passwordInput}
                       onChange={(e) => setPasswordInput(e.target.value)}
                     />
-                    <div className="zm-acts">
+                    <div className="acts">
                       <button
                         type="button"
-                        className="zm-add"
+                        className="add"
                         disabled={busy}
                         onClick={() => {
                           if (isRegisterMode) {
@@ -248,7 +476,7 @@ export function Modals({
                   value={tokenInput}
                   onChange={(e) => setTokenInput(e.target.value)}
                 />
-                <div className="zm-acts">
+                <div className="acts">
                   <button
                     type="button"
                     disabled={busy}
@@ -275,7 +503,7 @@ export function Modals({
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
                 />
-                <div className="zm-acts">
+                <div className="acts">
                   <button
                     type="button"
                     disabled={busy || !token}
@@ -320,10 +548,10 @@ export function Modals({
                   value={ingestBody}
                   onChange={(e) => setIngestBody(e.target.value)}
                 />
-                <div className="zm-acts">
+                <div className="acts">
                   <button
                     type="button"
-                    className="zm-add"
+                    className="add"
                     disabled={busy}
                     onClick={() =>
                       void onTestIngest(apiKeyInput.trim(), {
