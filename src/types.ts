@@ -30,8 +30,15 @@ export interface MailItem {
   like?: boolean;
 }
 
+export interface AuthUser {
+  id?: number | string;
+  name?: string;
+  email?: string;
+}
+
 export type ModalState =
   | { type: 'none' }
   | { type: 'compose'; to: string; subject: string; body: string }
   | { type: 'move'; id: number }
-  | { type: 'aria' };
+  | { type: 'aria' }
+  | { type: 'account'; tab?: 'auth' | 'ingest' };

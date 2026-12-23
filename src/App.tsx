@@ -9,11 +9,27 @@ import {
   formatRupiah,
   ICON_PATHS,
   isInView,
-  loadMail,
-  saveMail,
+  loadApiKey,
+  loadAuthToken,
+  loadAuthUser,
+  saveApiKey,
+  saveAuthToken,
+  saveAuthUser,
   VIEWS,
 } from './data';
-import {BoardCategory, MailItem, ModalState, ViewKey} from './types';
+import {
+  ApiError,
+  fetchItems,
+  fetchSettings,
+  loginUser,
+  logoutUser,
+  registerUser,
+  saveItem,
+  saveSettings,
+  testIngest,
+  verifySession,
+} from './lib/api';
+import {AuthUser, BoardCategory, MailItem, ModalState, ViewKey} from './types';
 
 const MOBILE_NAV: Array<{key: ViewKey; label: string}> = [
   {key: 'inbox', label: 'Masuk'},
@@ -23,7 +39,14 @@ const MOBILE_NAV: Array<{key: ViewKey; label: string}> = [
 ];
 
 export default function App() {
-  const [mail, setMail] = useState<MailItem[]>(() => loadMail());
+  const [mail, setMail] = useState<MailItem[]>([]);
+  const [token, setToken] = useState<string>(() => loadAuthToken());
+  const [user, setUser] = useState<AuthUser | null>(() => loadAuthUser());
+  const [apiKey, setApiKey] = useState<string>(() => loadApiKey());
+  const [loading, setLoading] = useState<boolean>(false);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [apiError, setApiError] = useState<string>('');
+
   const [view, setView] = useState<ViewKey>('inbox');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [selectedApp, setSelectedApp] = useState('');
@@ -39,14 +62,6 @@ export default function App() {
 
   const toastTimer = useRef<number | null>(null);
 
-  const updateMail = useCallback((updater: (prev: MailItem[]) => MailItem[]) => {
-    setMail((prev) => {
-      const next = updater(prev);
-      saveMail(next);
-      return next;
-    });
-  }, []);
-
   const showToast = useCallback((message: string) => {
     setToastMsg(message);
     setToastVisible(true);
@@ -57,6 +72,77 @@ export default function App() {
       setToastVisible(false);
     }, 2400);
   }, []);
+
+  const handleApiFailure = useCallback(
+    (err: unknown, fallbackMessage: string) => {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        const msg = err.message || 'Token tidak valid atau sesi kedaluwarsa.';
+        saveAuthToken('');
+        saveAuthUser(null);
+        setToken('');
+        setUser(null);
+        setMail([]);
+        setCurrentId(null);
+        setApiError(msg);
+        showToast(msg);
+        return;
+      }
+      const msg = err instanceof Error && err.message ? err.message : fallbackMessage;
+      setApiError(msg);
+      showToast(msg);
+    },
+    [showToast]
+  );
+
+  const syncFromServer = useCallback(
+    async (activeToken: string) => {
+      if (!activeToken) {
+        setMail([]);
+        setApiError('');
+        return;
+      }
+      setLoading(true);
+      setApiError('');
+      try {
+        const [sessionUser, items] = await Promise.all([
+          verifySession(activeToken).catch((err) => {
+            if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+              throw err;
+            }
+            return null;
+          }),
+          fetchItems(activeToken),
+        ]);
+        if (sessionUser) {
+          setUser(sessionUser);
+          saveAuthUser(sessionUser);
+        }
+        setMail(items);
+        try {
+          const settings = await fetchSettings(activeToken);
+          if (settings.apiKey) {
+            setApiKey(settings.apiKey);
+            saveApiKey(settings.apiKey);
+          }
+        } catch {
+          // settings.php optional if user has no API key configured yet
+        }
+      } catch (err) {
+        handleApiFailure(err, 'Gagal memuat data dari server.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [handleApiFailure]
+  );
+
+  useEffect(() => {
+    if (token) {
+      void syncFromServer(token);
+    } else {
+      setMail([]);
+    }
+  }, [token, syncFromServer]);
 
   const copyText = useCallback(
     (text: string, successMsg: string) => {
@@ -170,6 +256,26 @@ export default function App() {
       ? [view]
       : null;
 
+  const persistUpdate = async (
+    id: number,
+    patch: Partial<MailItem>,
+    optimisticUpdate: (prev: MailItem[]) => MailItem[]
+  ) => {
+    if (!token) {
+      showToast('Silakan masuk terlebih dahulu');
+      setModal({type: 'account', tab: 'auth'});
+      return;
+    }
+    const snapshot = mail;
+    setMail(optimisticUpdate);
+    try {
+      await saveItem(token, {action: 'update', id, item: patch});
+    } catch (err) {
+      setMail(snapshot);
+      handleApiFailure(err, 'Gagal menyimpan perubahan ke server.');
+    }
+  };
+
   const openMail = (id: number) => {
     if (currentId === null) {
       setReadIds(shown.map((x) => x.id));
@@ -181,7 +287,12 @@ export default function App() {
     }
     setCurrentId(id);
     setIsFresh(true);
-    updateMail((prev) => prev.map((m) => (m.id === id ? {...m, unread: false} : m)));
+    const target = mail.find((m) => m.id === id);
+    if (target?.unread && token) {
+      void persistUpdate(id, {unread: false}, (prev) =>
+        prev.map((m) => (m.id === id ? {...m, unread: false} : m))
+      );
+    }
   };
 
   const handleSelectView = (nextView: ViewKey) => {
@@ -201,25 +312,39 @@ export default function App() {
   };
 
   const handleToggleStar = (id: number) => {
-    updateMail((prev) => prev.map((m) => (m.id === id ? {...m, star: !m.star} : m)));
+    const target = mail.find((m) => m.id === id);
+    if (!target) return;
+    const nextStar = !target.star;
+    void persistUpdate(id, {star: nextStar}, (prev) =>
+      prev.map((m) => (m.id === id ? {...m, star: nextStar} : m))
+    );
   };
 
   const handleToggleLike = (id: number) => {
+    const target = mail.find((m) => m.id === id);
+    if (!target) return;
+    const nextLike = !target.like;
     setIsFresh(false);
-    updateMail((prev) => prev.map((m) => (m.id === id ? {...m, like: !m.like} : m)));
+    void persistUpdate(id, {like: nextLike}, (prev) =>
+      prev.map((m) => (m.id === id ? {...m, like: nextLike} : m))
+    );
   };
 
   const handleArchive = (id: number) => {
     const target = mail.find((m) => m.id === id);
     if (!target) return;
     const nextArc = !target.arc;
-    updateMail((prev) => prev.map((m) => (m.id === id ? {...m, arc: nextArc} : m)));
+    void persistUpdate(id, {arc: nextArc}, (prev) =>
+      prev.map((m) => (m.id === id ? {...m, arc: nextArc} : m))
+    );
     showToast(nextArc ? 'Email diarsipkan' : 'Dikeluarkan dari arsip');
     setCurrentId(null);
   };
 
   const handleSpam = (id: number) => {
-    updateMail((prev) => prev.map((m) => (m.id === id ? {...m, spam: true, del: true} : m)));
+    void persistUpdate(id, {spam: true, del: true}, (prev) =>
+      prev.map((m) => (m.id === id ? {...m, spam: true, del: true} : m))
+    );
     showToast('Dipindahkan ke Sampah sebagai spam');
     setCurrentId(null);
   };
@@ -228,90 +353,291 @@ export default function App() {
     const target = mail.find((m) => m.id === id);
     if (!target) return;
     const nextDel = !target.del;
-    updateMail((prev) =>
-      prev.map((m) =>
-        m.id === id ? {...m, del: nextDel, spam: nextDel ? m.spam : false} : m
-      )
+    const nextSpam = nextDel ? target.spam : false;
+    void persistUpdate(id, {del: nextDel, spam: nextSpam}, (prev) =>
+      prev.map((m) => (m.id === id ? {...m, del: nextDel, spam: nextSpam} : m))
     );
     showToast(nextDel ? 'Email dipindahkan ke Sampah' : 'Email dipulihkan');
     setCurrentId(null);
   };
 
   const handleMarkUnread = (id: number) => {
-    updateMail((prev) => prev.map((m) => (m.id === id ? {...m, unread: true} : m)));
+    void persistUpdate(id, {unread: true}, (prev) =>
+      prev.map((m) => (m.id === id ? {...m, unread: true} : m))
+    );
     showToast('Ditandai belum dibaca');
     setCurrentId(null);
   };
 
   const handleMove = (id: number, target: BoardCategory) => {
+    const current = mail.find((m) => m.id === id);
+    if (!current) return;
     setIsFresh(false);
-    updateMail((prev) =>
-      prev.map((m) => {
-        if (m.id !== id) return m;
-        return {
-          ...m,
-          cat: target,
-          code: target === 'otp' ? m.code ?? '------' : m.code,
-          p: target === 'upd' ? m.p ?? 100 : m.p,
-          amt: target === 'fin' ? m.amt ?? 0 : m.amt,
-        };
-      })
+    const patch: Partial<MailItem> = {
+      cat: target,
+      code: target === 'otp' ? current.code ?? '------' : current.code,
+      p: target === 'upd' ? current.p ?? 100 : current.p,
+      amt: target === 'fin' ? current.amt ?? 0 : current.amt,
+    };
+    void persistUpdate(id, patch, (prev) =>
+      prev.map((m) => (m.id === id ? {...m, ...patch} : m))
     );
     setModal({type: 'none'});
     showToast('Email dipindahkan');
   };
 
-  const handleSend = (to: string, subject: string, body: string) => {
+  const handleSend = async (to: string, subject: string, body: string) => {
     if (!to || !subject) {
       showToast('Isi Kepada dan Subjek');
       return;
     }
-    const nextId = Math.max(0, ...mail.map((m) => m.id)) + 1;
-    updateMail((prev) => [
-      ...prev,
-      {
-        id: nextId,
-        cat: 'sent',
-        app: to,
-        title: subject,
-        body,
-        t: Date.now(),
-        unread: false,
-      },
-    ]);
-    setModal({type: 'none'});
-    showToast('Email terkirim (simulasi)');
+    if (!token) {
+      showToast('Silakan masuk terlebih dahulu');
+      setModal({type: 'account', tab: 'auth'});
+      return;
+    }
+    setBusy(true);
+    try {
+      const created = await saveItem(token, {
+        action: 'create',
+        item: {
+          cat: 'sent',
+          app: to,
+          title: subject,
+          body,
+          t: Date.now(),
+          unread: false,
+        },
+      });
+      if (created) {
+        setMail((prev) => [created, ...prev]);
+      } else {
+        await syncFromServer(token);
+      }
+      setModal({type: 'none'});
+      showToast('Email terkirim');
+    } catch (err) {
+      handleApiFailure(err, 'Gagal mengirim email.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestIngest = async (
+    key: string,
+    payload: {app: string; title: string; body: string; code: string}
+  ) => {
+    if (!key) {
+      showToast('Masukkan X-API-Key terlebih dahulu');
+      return;
+    }
+    setBusy(true);
+    try {
+      await testIngest(key, {
+        cat: 'otp',
+        app: payload.app,
+        title: payload.title,
+        body: payload.body,
+        code: payload.code,
+      });
+      saveApiKey(key);
+      setApiKey(key);
+      if (token) {
+        await syncFromServer(token);
+      }
+      setNow(Date.now());
+      showToast('Ingest OTP berhasil dikirim');
+    } catch (err) {
+      handleApiFailure(err, 'Gagal menguji ingest API.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSimulateOtp = () => {
-    const nextId = Math.max(0, ...mail.map((m) => m.id)) + 1;
+    if (!apiKey) {
+      showToast('Atur X-API-Key terlebih dahulu untuk uji ingest');
+      setModal({type: 'account', tab: 'ingest'});
+      return;
+    }
     const code = String(Math.floor(Math.random() * 900000 + 100000));
-    updateMail((prev) => [
-      ...prev,
-      {
-        id: nextId,
-        cat: 'otp',
-        app: 'Web Baru',
-        title: 'Kode OTP baru',
-        body: 'Kode verifikasi untuk web Anda.',
-        code,
-        t: Date.now(),
-        unread: true,
-      },
-    ]);
-    setNow(Date.now());
-    showToast('OTP baru masuk');
+    void handleTestIngest(apiKey, {
+      app: 'Web Baru',
+      title: 'Kode OTP baru',
+      body: 'Kode verifikasi untuk web Anda.',
+      code,
+    });
   };
 
-  const handleMarkAllRead = () => {
-    updateMail((prev) => prev.map((m) => ({...m, unread: false})));
-    showToast('Semua ditandai sudah dibaca');
+  const handleMarkAllRead = async () => {
+    if (!token) {
+      showToast('Silakan masuk terlebih dahulu');
+      setModal({type: 'account', tab: 'auth'});
+      return;
+    }
+    const snapshot = mail;
+    setMail((prev) => prev.map((m) => ({...m, unread: false})));
+    try {
+      await saveItem(token, {action: 'mark_all_read'});
+      showToast('Semua ditandai sudah dibaca');
+    } catch (err) {
+      setMail(snapshot);
+      handleApiFailure(err, 'Gagal menandai semua email sudah dibaca.');
+    }
   };
 
   const handleShare = () => {
     const summary = shown.map((m) => `${m.app}: ${m.title}`).join('\n');
     copyText(summary, 'Daftar judul email disalin');
   };
+
+  const handleLogin = async (email: string, password: string) => {
+    if (!email || !password) {
+      showToast('Isi email dan kata sandi');
+      return;
+    }
+    setBusy(true);
+    setApiError('');
+    try {
+      const res = await loginUser(email, password);
+      saveAuthToken(res.token);
+      saveAuthUser(res.user);
+      setToken(res.token);
+      setUser(res.user);
+      setModal({type: 'none'});
+      showToast('Berhasil masuk');
+    } catch (err) {
+      handleApiFailure(err, 'Login gagal.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRegister = async (name: string, email: string, password: string) => {
+    if (!email || !password) {
+      showToast('Isi email dan kata sandi');
+      return;
+    }
+    setBusy(true);
+    setApiError('');
+    try {
+      const res = await registerUser(name || email.split('@')[0], email, password);
+      saveAuthToken(res.token);
+      saveAuthUser(res.user);
+      setToken(res.token);
+      setUser(res.user);
+      setModal({type: 'none'});
+      showToast('Akun terdaftar dan masuk');
+    } catch (err) {
+      handleApiFailure(err, 'Pendaftaran gagal.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyToken = async (nextToken: string) => {
+    if (!nextToken) {
+      showToast('Token tidak boleh kosong');
+      return;
+    }
+    setBusy(true);
+    setApiError('');
+    try {
+      const sessionUser = await verifySession(nextToken);
+      saveAuthToken(nextToken);
+      saveAuthUser(sessionUser);
+      setToken(nextToken);
+      setUser(sessionUser);
+      showToast('Token valid');
+    } catch (err) {
+      handleApiFailure(err, 'Token tidak valid.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    setBusy(true);
+    try {
+      if (token) {
+        await logoutUser(token).catch(() => undefined);
+      }
+    } finally {
+      saveAuthToken('');
+      saveAuthUser(null);
+      setToken('');
+      setUser(null);
+      setMail([]);
+      setCurrentId(null);
+      setApiError('');
+      setBusy(false);
+      setModal({type: 'none'});
+      showToast('Berhasil keluar');
+    }
+  };
+
+  const handleRefreshSettings = async () => {
+    if (!token) {
+      showToast('Silakan masuk terlebih dahulu');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetchSettings(token);
+      setApiKey(res.apiKey);
+      saveApiKey(res.apiKey);
+      showToast(res.apiKey ? 'API Key dimuat' : 'Belum ada API Key tersimpan');
+    } catch (err) {
+      handleApiFailure(err, 'Gagal memuat settings.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveApiKey = async (nextKey: string, regenerate = false) => {
+    if (!token) {
+      showToast('Silakan masuk terlebih dahulu');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await saveSettings(token, {
+        action: regenerate ? 'regenerate' : 'save',
+        api_key: regenerate ? undefined : nextKey,
+      });
+      setApiKey(res.apiKey);
+      saveApiKey(res.apiKey);
+      showToast(regenerate ? 'API Key baru dibuat' : 'API Key disimpan');
+    } catch (err) {
+      handleApiFailure(err, 'Gagal menyimpan API Key.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const emptyMessage = loading
+    ? 'Memuat email dari server...'
+    : apiError
+    ? apiError
+    : !token
+    ? 'Belum masuk. Buka Akun saya untuk login dan sinkronisasi email.'
+    : 'Belum ada email di sini.';
+
+  const renderEmptyState = (showAction: boolean) => (
+    <div className="zm-empty">
+      <div>{emptyMessage}</div>
+      {showAction && (!token || apiError) && !loading && (
+        <button
+          type="button"
+          className="zm-add"
+          style={{margin: '12px auto 0', display: 'inline-block'}}
+          onClick={() => setModal({type: 'account', tab: 'auth'})}
+        >
+          Masuk / Pengaturan API
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className={`zm-app ${drawerOpen ? 'drawer' : ''} ${currentMail ? 'is-reading' : ''}`}>
@@ -350,11 +676,14 @@ export default function App() {
         view={view}
         selectedApp={selectedApp}
         query={query}
+        user={user}
+        hasToken={Boolean(token)}
         onQueryChange={handleQueryChange}
         onSelectView={handleSelectView}
         onSelectApp={handleSelectApp}
         onSimulateOtp={handleSimulateOtp}
         onOpenAria={() => setModal({type: 'aria'})}
+        onOpenAccount={() => setModal({type: 'account', tab: 'auth'})}
         onCloseDrawer={() => setDrawerOpen(false)}
       />
 
@@ -386,7 +715,7 @@ export default function App() {
                 type="button"
                 className={`zm-bell ${hasUnread ? 'new' : ''}`}
                 aria-label="Notifikasi"
-                onClick={handleMarkAllRead}
+                onClick={() => void handleMarkAllRead()}
               >
                 ♧
               </button>
@@ -407,7 +736,7 @@ export default function App() {
 
             <div className="zm-board">
               {boardColumns ? (
-                boardColumns.map((colKey) => {
+                boardColumns.map((colKey, colIdx) => {
                   const items = shown.filter((m) => m.cat === colKey);
                   const meta = CATEGORY_META[colKey];
                   return (
@@ -422,41 +751,37 @@ export default function App() {
                         ● {meta.name}
                         <b>{items.length}</b>
                       </div>
-                      {items.length > 0 ? (
-                        items.map((item, idx) => (
-                          <MailCard
-                            key={item.id}
-                            mail={item}
-                            index={idx}
-                            now={now}
-                            onOpen={openMail}
-                            onToggleStar={handleToggleStar}
-                            onCopyOtp={(code) => copyText(code, 'Kode OTP disalin')}
-                          />
-                        ))
-                      ) : (
-                        <div className="zm-empty">Belum ada email di sini.</div>
-                      )}
+                      {items.length > 0
+                        ? items.map((item, idx) => (
+                            <MailCard
+                              key={item.id}
+                              mail={item}
+                              index={idx}
+                              now={now}
+                              onOpen={openMail}
+                              onToggleStar={handleToggleStar}
+                              onCopyOtp={(code) => copyText(code, 'Kode OTP disalin')}
+                            />
+                          ))
+                        : renderEmptyState(colIdx === 0)}
                     </section>
                   );
                 })
               ) : (
                 <section className="zm-col list">
-                  {shown.length > 0 ? (
-                    shown.map((item, idx) => (
-                      <MailCard
-                        key={item.id}
-                        mail={item}
-                        index={idx}
-                        now={now}
-                        onOpen={openMail}
-                        onToggleStar={handleToggleStar}
-                        onCopyOtp={(code) => copyText(code, 'Kode OTP disalin')}
-                      />
-                    ))
-                  ) : (
-                    <div className="zm-empty">Belum ada email di sini.</div>
-                  )}
+                  {shown.length > 0
+                    ? shown.map((item, idx) => (
+                        <MailCard
+                          key={item.id}
+                          mail={item}
+                          index={idx}
+                          now={now}
+                          onOpen={openMail}
+                          onToggleStar={handleToggleStar}
+                          onCopyOtp={(code) => copyText(code, 'Kode OTP disalin')}
+                        />
+                      ))
+                    : renderEmptyState(true)}
                 </section>
               )}
             </div>
@@ -526,9 +851,21 @@ export default function App() {
       <Modals
         modal={modal}
         mail={mail}
+        token={token}
+        user={user}
+        apiKey={apiKey}
+        authError={apiError}
+        busy={busy}
         onClose={() => setModal({type: 'none'})}
-        onSend={handleSend}
+        onSend={(to, subject, body) => void handleSend(to, subject, body)}
         onMove={handleMove}
+        onLogin={handleLogin}
+        onRegister={handleRegister}
+        onApplyToken={handleApplyToken}
+        onLogout={handleLogout}
+        onRefreshSettings={handleRefreshSettings}
+        onSaveApiKey={handleSaveApiKey}
+        onTestIngest={handleTestIngest}
       />
 
       {/* Toast */}

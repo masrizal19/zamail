@@ -1,6 +1,8 @@
-import {BoardCategory, MailItem, ViewKey} from './types';
+import {AuthUser, BoardCategory, MailItem, ViewKey} from './types';
 
-export const STORAGE_KEY = 'zamail';
+export const TOKEN_STORAGE_KEY = 'zamail_token';
+export const USER_STORAGE_KEY = 'zamail_user';
+export const API_KEY_STORAGE_KEY = 'zamail_api_key';
 export const TTL = 300000; // 5 minutes in ms
 
 export const ICON_PATHS: Record<ViewKey, [string, string]> = {
@@ -72,90 +74,62 @@ export function otpProgressPct(t: number, now: number): number {
   return Math.max(0, Math.min(100, 100 - ((now - t) / TTL) * 100));
 }
 
-export function createSeedMail(): MailItem[] {
-  const now = Date.now();
-  return [
-    {
-      id: 1,
-      cat: 'otp',
-      app: 'Toko Saya',
-      title: 'Kode verifikasi masuk',
-      body: 'Gunakan kode ini untuk masuk. Jangan bagikan kepada siapa pun.',
-      code: '482913',
-      t: now - 40000,
-      unread: true,
-    },
-    {
-      id: 2,
-      cat: 'otp',
-      app: 'Kasir App',
-      title: 'OTP reset kata sandi',
-      body: 'Kode untuk mengatur ulang kata sandi Anda.',
-      code: '107544',
-      t: now - 120000,
-      unread: true,
-    },
-    {
-      id: 3,
-      cat: 'upd',
-      app: 'Toko Saya',
-      title: 'Versi 2.4 telah dirilis',
-      body: 'Perbaikan halaman pembayaran dan pencarian produk.',
-      p: 100,
-      t: now - 3 * 240000,
-      unread: true,
-    },
-    {
-      id: 4,
-      cat: 'upd',
-      app: 'Kasir App',
-      title: 'Pemeliharaan server',
-      body: 'Pemeliharaan database dijadwalkan malam ini.',
-      p: 60,
-      t: now - 4 * 240000,
-      unread: true,
-    },
-    {
-      id: 5,
-      cat: 'fin',
-      app: 'Toko Saya',
-      title: 'Pembayaran diterima',
-      body: 'Pembayaran pesanan #1024 berhasil.',
-      amt: 1250000,
-      t: now - 5 * 240000,
-      unread: true,
-    },
-    {
-      id: 6,
-      cat: 'fin',
-      app: 'Kasir App',
-      title: 'Tagihan hosting dibayar',
-      body: 'Biaya hosting bulan ini telah dibayar.',
-      amt: -150000,
-      t: now - 6 * 240000,
-      unread: false,
-    },
-  ];
+export function loadAuthToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
-export function loadMail(): MailItem[] {
+export function saveAuthToken(token: string): void {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed as MailItem[];
-      }
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
     }
   } catch {
     // ignore storage errors
   }
-  return createSeedMail();
 }
 
-export function saveMail(mail: MailItem[]): void {
+export function loadAuthUser(): AuthUser | null {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(mail));
+    const raw = localStorage.getItem(USER_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAuthUser(user: AuthUser | null): void {
+  try {
+    if (user) {
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(USER_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadApiKey(): string {
+  try {
+    return localStorage.getItem(API_KEY_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveApiKey(apiKey: string): void {
+  try {
+    if (apiKey) {
+      localStorage.setItem(API_KEY_STORAGE_KEY, apiKey);
+    } else {
+      localStorage.removeItem(API_KEY_STORAGE_KEY);
+    }
   } catch {
     // ignore storage errors
   }

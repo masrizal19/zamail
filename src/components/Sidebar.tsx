@@ -1,5 +1,5 @@
 import {ICON_PATHS, isInView, VIEWS} from '../data';
-import {MailItem, ViewKey} from '../types';
+import {AuthUser, MailItem, ViewKey} from '../types';
 import {PathIcon, ZamailLogoMark} from './Icons';
 
 interface SidebarProps {
@@ -7,11 +7,14 @@ interface SidebarProps {
   view: ViewKey;
   selectedApp: string;
   query: string;
+  user: AuthUser | null;
+  hasToken: boolean;
   onQueryChange: (value: string) => void;
   onSelectView: (view: ViewKey) => void;
   onSelectApp: (app: string) => void;
   onSimulateOtp: () => void;
   onOpenAria: () => void;
+  onOpenAccount: () => void;
   onCloseDrawer: () => void;
 }
 
@@ -20,14 +23,19 @@ export function Sidebar({
   view,
   selectedApp,
   query,
+  user,
+  hasToken,
   onQueryChange,
   onSelectView,
   onSelectApp,
   onSimulateOtp,
   onOpenAria,
+  onOpenAccount,
   onCloseDrawer,
 }: SidebarProps) {
   const apps = Array.from(new Set(mail.filter((m) => m.cat !== 'sent').map((m) => m.app)));
+  const accountLabel = user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
+  const accountInitial = (accountLabel[0] || 'Z').toUpperCase();
 
   const handleAction = (fn: () => void) => {
     fn();
@@ -105,9 +113,21 @@ export function Sidebar({
         </div>
       </button>
 
-      <div className="zm-me">
-        <i>Z</i>
-        Akun saya
+      <div
+        className="zm-me cursor-pointer"
+        role="button"
+        tabIndex={0}
+        aria-label="Akun saya dan pengaturan API"
+        onClick={() => handleAction(onOpenAccount)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleAction(onOpenAccount);
+          }
+        }}
+      >
+        <i>{accountInitial}</i>
+        <span className="truncate">{accountLabel}</span>
       </div>
     </aside>
   );
