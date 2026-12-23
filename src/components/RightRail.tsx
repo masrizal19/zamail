@@ -32,7 +32,8 @@ export function RightRail({
 }: RightRailProps) {
   const live = mail.filter((m) => !m.del);
   const unreadTotal = live.filter((m) => m.unread).length;
-  const accountLabel = user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
+  const accountLabel =
+    user?.display_name || user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
   const accountInitial = (accountLabel[0] || 'Z').toUpperCase();
 
   const days = Array.from({length: 7}, (_, i) => {

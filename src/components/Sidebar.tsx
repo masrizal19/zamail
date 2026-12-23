@@ -27,7 +27,8 @@ export function Sidebar({
   onLogout,
   onCloseDrawer,
 }: SidebarProps) {
-  const accountLabel = user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
+  const accountLabel =
+    user?.display_name || user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
   const accountInitial = (accountLabel[0] || 'Z').toUpperCase();
 
   const handleAction = (fn: () => void) => {

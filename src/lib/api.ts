@@ -70,28 +70,36 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
     headers['X-API-Key'] = options.apiKey;
   }
 
-  const response = await fetch(apiUrl(endpoint), {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.formData
-      ? options.formData
-      : options.body !== undefined
-      ? JSON.stringify(options.body)
-      : undefined,
-  });
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(endpoint), {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.formData
+        ? options.formData
+        : options.body !== undefined
+        ? JSON.stringify(options.body)
+        : undefined,
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      `Gagal terhubung ke ${API_BASE_URL}. Pastikan endpoint backend PHP aktif dan mengizinkan CORS.`
+    );
+  }
 
   const text = await response.text();
   let data: Record<string, unknown> = {};
+  let parsedOk = !text;
   if (text) {
     try {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed === 'object') {
         data = parsed as Record<string, unknown>;
+        parsedOk = true;
       }
     } catch {
-      if (!response.ok) {
-        throw new ApiError(response.status, `HTTP ${response.status}: Respons server tidak valid.`);
-      }
+      parsedOk = false;
     }
   }
 
@@ -99,13 +107,22 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
     const serverMsg =
       (typeof data.error === 'string' && data.error) ||
       (typeof data.message === 'string' && data.message) ||
-      (response.status === 401 || response.status === 403
+      (!parsedOk
+        ? `HTTP ${response.status}: Respons server tidak valid (bukan JSON).`
+        : response.status === 401 || response.status === 403
         ? 'Token tidak valid atau sesi kedaluwarsa.'
         : `Permintaan gagal (HTTP ${response.status}).`);
     throw new ApiError(response.status, serverMsg);
   }
 
-  return (text ? JSON.parse(text) : {}) as T;
+  if (!parsedOk) {
+    throw new ApiError(
+      response.status,
+      `Endpoint ${apiUrl(endpoint)} tidak mengembalikan JSON API yang valid.`
+    );
+  }
+
+  return data as T;
 }
 
 function toTimestamp(val: unknown): number {
@@ -260,18 +277,20 @@ export async function loginUser(email: string, password: string): Promise<AuthRe
 }
 
 export async function registerUser(
-  name: string,
+  displayName: string,
   email: string,
   password: string,
   phone?: string
 ): Promise<AuthResponse> {
-  const body: Record<string, string> = {action: 'register', name, email, password};
-  if (phone && phone.trim()) {
-    body.phone = phone.trim();
-  }
   const res = await requestJson<Record<string, unknown>>('/auth.php', {
     method: 'POST',
-    body,
+    body: {
+      action: 'register',
+      display_name: displayName.trim(),
+      email: email.trim().toLowerCase(),
+      phone: phone?.trim() || '',
+      password,
+    },
   });
   const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
     string,
@@ -299,11 +318,13 @@ export async function verifySession(token: string): Promise<AuthUser | null> {
   if (dataObj.user && typeof dataObj.user === 'object') {
     return dataObj.user as AuthUser;
   }
-  if (dataObj.email || dataObj.name || dataObj.id) {
+  if (dataObj.email || dataObj.display_name || dataObj.name || dataObj.id) {
     return {
       id: dataObj.id as number | string | undefined,
-      name: dataObj.name as string | undefined,
+      display_name: dataObj.display_name as string | undefined,
+      name: (dataObj.display_name ?? dataObj.name) as string | undefined,
       email: dataObj.email as string | undefined,
+      phone: dataObj.phone as string | undefined,
     };
   }
   return null;

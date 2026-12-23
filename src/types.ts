@@ -57,7 +57,9 @@ export interface MailItem {
 export interface AuthUser {
   id?: number | string;
   name?: string;
+  display_name?: string;
   email?: string;
+  phone?: string;
 }
 
 export interface ApiKeyRecord {
