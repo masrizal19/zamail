@@ -7,7 +7,7 @@ import {
   MailItem,
 } from '../types';
 
-const DEFAULT_API_BASE_URL = 'https://zamail.web.id/api';
+const DEFAULT_API_BASE_URL = 'https://api.zamail.web.id/api';
 
 function normalizeApiBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
