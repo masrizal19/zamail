@@ -1,0 +1,67 @@
+name: Deploy ZAMAIL to Vercel
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+  VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://zamail.web.id/api' }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: ${{ hashFiles('package-lock.json') != '' && 'npm' || '' }}
+
+      - name: Install dependencies and build
+        run: |
+          if [ -f package.json ]; then
+            if [ -f package-lock.json ]; then
+              npm ci
+            else
+              npm install
+            fi
+            if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.build ? 0 : 1)"; then
+              npm run build
+            else
+              echo "No build script in package.json, continuing with static files."
+            fi
+          else
+            echo "No package.json found, continuing with static HTML."
+          fi
+
+      - name: Verify build output
+        run: |
+          if [ -d dist ] && [ -n "$(ls -A dist)" ]; then
+            echo "Verified build output in dist/"
+          elif [ -d build ] && [ -n "$(ls -A build)" ]; then
+            echo "Verified build output in build/"
+          elif [ -f index.html ]; then
+            echo "Verified static output with root index.html"
+          else
+            echo "Error: Build output not found (missing dist/, build/, or index.html)."
+            exit 1
+          fi
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@latest
+
+      - name: Pull Vercel environment information
+        run: vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Build project artifacts for Vercel
+        run: vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Deploy project artifacts to Vercel
+        run: vercel deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}"
