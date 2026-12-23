@@ -1,0 +1,6 @@
+{
+  "name": "ZAMAIL",
+  "description": "Smart inbox dashboard for organizing OTP verification codes, app updates, and financial notifications.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
