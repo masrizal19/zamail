@@ -11,6 +11,7 @@ interface SidebarProps {
   onSimulateOtp: () => void;
   onOpenAria: () => void;
   onOpenAccount: () => void;
+  onLogout: () => void;
   onCloseDrawer: () => void;
 }
 
@@ -23,6 +24,7 @@ export function Sidebar({
   onSimulateOtp,
   onOpenAria,
   onOpenAccount,
+  onLogout,
   onCloseDrawer,
 }: SidebarProps) {
   const accountLabel = user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
@@ -107,6 +109,22 @@ export function Sidebar({
         <i>{accountInitial}</i>
         <span>{accountLabel}</span>
       </div>
+
+      {hasToken && (
+        <button
+          type="button"
+          className="nav"
+          id="logout-nav"
+          title="Keluar Akun"
+          aria-label="Keluar Akun"
+          onClick={() => handleAction(onLogout)}
+        >
+          <i>
+            <PathIcon d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+          </i>
+          <em>Keluar Akun</em>
+        </button>
+      )}
     </aside>
   );
 }

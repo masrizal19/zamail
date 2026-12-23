@@ -9,6 +9,7 @@ interface RightRailProps {
   onSelectApp: (app: string) => void;
   onOpenAria: () => void;
   onOpenAccount: () => void;
+  onLogout: () => void;
 }
 
 const CHART_CATEGORIES: Array<{cat: MailItem['cat']; colorVar: string}> = [
@@ -27,6 +28,7 @@ export function RightRail({
   onSelectApp,
   onOpenAria,
   onOpenAccount,
+  onLogout,
 }: RightRailProps) {
   const live = mail.filter((m) => !m.del);
   const unreadTotal = live.filter((m) => m.unread).length;
@@ -117,6 +119,19 @@ export function RightRail({
           );
         })}
       </div>
+
+      {hasToken && (
+        <button
+          type="button"
+          className="row"
+          id="logout-rail"
+          style={{marginTop: 'auto'}}
+          onClick={onLogout}
+        >
+          Keluar Akun
+          <span>↗</span>
+        </button>
+      )}
     </section>
   );
 }

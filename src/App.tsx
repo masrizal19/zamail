@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {PathIcon} from './components/Icons';
+import {LoginView} from './components/LoginView';
 import {MailCard} from './components/MailCard';
 import {MailDetail} from './components/MailDetail';
 import {Modals} from './components/Modals';
@@ -20,6 +21,7 @@ import {
 } from './data';
 import {
   ApiError,
+  AuthResponse,
   createApiKey,
   createShareLink,
   deleteApiKey,
@@ -110,17 +112,32 @@ export default function App() {
     }, 2600);
   }, []);
 
+  const clearLocalSession = useCallback((redirectToLogin = false) => {
+    saveAuthToken('');
+    saveAuthUser(null);
+    try {
+      window.localStorage.removeItem('zamail_session');
+    } catch {
+      // ignore storage errors
+    }
+    setToken('');
+    setUser(null);
+    setMail([]);
+    setApiKeys([]);
+    setCurrentId(null);
+    setDrawerOpen(false);
+    setModal({type: 'none'});
+    document.body.classList.remove('leave');
+    if (redirectToLogin) {
+      window.location.hash = 'login';
+    }
+  }, []);
+
   const handleApiFailure = useCallback(
     (err: unknown, fallbackMessage: string) => {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         const msg = err.message || 'Token tidak valid atau sesi kedaluwarsa.';
-        saveAuthToken('');
-        saveAuthUser(null);
-        setToken('');
-        setUser(null);
-        setMail([]);
-        setApiKeys([]);
-        setCurrentId(null);
+        clearLocalSession(true);
         setApiError(msg);
         showToast(msg);
         return;
@@ -129,7 +146,7 @@ export default function App() {
       setApiError(msg);
       showToast(msg);
     },
-    [showToast]
+    [clearLocalSession, showToast]
   );
 
   const syncFromServer = useCallback(
@@ -181,6 +198,15 @@ export default function App() {
 
   useEffect(() => {
     if (token) {
+      document.title = 'ZAMAIL';
+      if (
+        window.location.pathname === '/login' ||
+        window.location.hash === '#login' ||
+        window.location.hash === '#buat'
+      ) {
+        const cleanPath = window.location.pathname === '/login' ? '/' : window.location.pathname;
+        window.history.replaceState(null, '', cleanPath + window.location.search);
+      }
       void syncFromServer(token);
     } else {
       setMail([]);
@@ -236,6 +262,7 @@ export default function App() {
   useEffect(() => {
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
+      if (target?.closest('.zm-auth')) return;
       const el = target?.closest('button, .card') as HTMLElement | null;
       if (!el) return;
       const rect = el.getBoundingClientRect();
@@ -701,17 +728,41 @@ export default function App() {
     copyText(summary, 'Daftar judul email disalin');
   };
 
+  const handleGateLogin = async (email: string, password: string): Promise<AuthResponse> => {
+    setApiError('');
+    return loginUser(email, password);
+  };
+
+  const handleGateRegister = async (
+    name: string,
+    email: string,
+    password: string,
+    phone?: string
+  ): Promise<AuthResponse> => {
+    setApiError('');
+    return registerUser(name || email.split('@')[0], email, password, phone);
+  };
+
+  const handleAuthComplete = (res: AuthResponse, mode: 'masuk' | 'daftar') => {
+    document.body.classList.remove('leave');
+    saveAuthToken(res.token);
+    saveAuthUser(res.user);
+    setToken(res.token);
+    setUser(res.user);
+    setApiError('');
+    setModal({type: 'none'});
+    const cleanPath = window.location.pathname === '/login' ? '/' : window.location.pathname;
+    window.history.replaceState(null, '', cleanPath + window.location.search);
+    document.title = 'ZAMAIL';
+    showToast(mode === 'daftar' ? 'Akun terdaftar dan masuk' : 'Berhasil masuk');
+  };
+
   const handleLogin = async (email: string, password: string) => {
     setBusy(true);
     setApiError('');
     try {
       const res = await loginUser(email, password);
-      saveAuthToken(res.token);
-      saveAuthUser(res.user);
-      setToken(res.token);
-      setUser(res.user);
-      setModal({type: 'none'});
-      showToast('Berhasil masuk');
+      handleAuthComplete(res, 'masuk');
     } catch (err) {
       handleApiFailure(err, 'Login gagal.');
     } finally {
@@ -724,12 +775,7 @@ export default function App() {
     setApiError('');
     try {
       const res = await registerUser(name || email.split('@')[0], email, password);
-      saveAuthToken(res.token);
-      saveAuthUser(res.user);
-      setToken(res.token);
-      setUser(res.user);
-      setModal({type: 'none'});
-      showToast('Akun terdaftar dan masuk');
+      handleAuthComplete(res, 'daftar');
     } catch (err) {
       handleApiFailure(err, 'Pendaftaran gagal.');
     } finally {
@@ -760,21 +806,15 @@ export default function App() {
 
   const handleLogout = async () => {
     setBusy(true);
+    const activeToken = token;
     try {
-      if (token) {
-        await logoutUser(token).catch(() => undefined);
+      if (activeToken) {
+        await logoutUser(activeToken).catch(() => undefined);
       }
     } finally {
-      saveAuthToken('');
-      saveAuthUser(null);
-      setToken('');
-      setUser(null);
-      setMail([]);
-      setApiKeys([]);
-      setCurrentId(null);
+      clearLocalSession(true);
       setApiError('');
       setBusy(false);
-      setModal({type: 'none'});
       showToast('Berhasil keluar');
     }
   };
@@ -882,6 +922,22 @@ export default function App() {
     lastScrollRef.current = y;
   };
 
+  if (!token) {
+    return (
+      <>
+        <LoginView
+          initialError={apiError}
+          onLogin={handleGateLogin}
+          onRegister={handleGateRegister}
+          onAuthComplete={handleAuthComplete}
+        />
+        <div className={`toast ${toastVisible ? 'show' : ''}`} id="toast" role="status">
+          {toastMsg}
+        </div>
+      </>
+    );
+  }
+
   return (
     <div
       ref={appRef}
@@ -929,6 +985,7 @@ export default function App() {
         onSimulateOtp={handleSimulateOtp}
         onOpenAria={() => setModal({type: 'aria'})}
         onOpenAccount={() => setModal({type: 'account', tab: 'auth'})}
+        onLogout={() => void handleLogout()}
         onCloseDrawer={() => setDrawerOpen(false)}
       />
 
@@ -1149,6 +1206,7 @@ export default function App() {
         onSelectApp={handleSelectApp}
         onOpenAria={() => setModal({type: 'aria'})}
         onOpenAccount={() => setModal({type: 'account', tab: 'auth'})}
+        onLogout={() => void handleLogout()}
       />
 
       {/* Mobile bottom nav */}

@@ -1557,3 +1557,629 @@ main.reading > #detail {
     transition: none !important;
   }
 }
+
+/* ============================================================
+   LOGIN & REGISTER (100% locked verbatim from login.html)
+   Strictly scoped under .zm-auth to prevent colliding with inbox
+   ============================================================ */
+body.leave {
+  opacity: 0;
+  scale: 1.04;
+  transition: opacity 0.45s, scale 0.45s;
+}
+
+.zm-auth {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  font-family: "DM Sans", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--bg);
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  justify-items: center;
+  padding: 84px 16px 32px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  transition: opacity 0.45s, scale 0.45s;
+}
+
+body.leave .zm-auth {
+  opacity: 0;
+  scale: 1.04;
+}
+
+.zm-auth *,
+.zm-auth *::before,
+.zm-auth *::after {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+.zm-auth .brand {
+  position: absolute;
+  top: 24px;
+  left: 50%;
+  translate: -50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 20px;
+}
+
+.zm-auth .brand svg {
+  width: 30px;
+  height: 30px;
+  stroke: none;
+  fill: none;
+}
+
+.zm-auth .shell {
+  width: min(100%, 400px);
+  background: #f2ebe7;
+  border-radius: 30px;
+  padding: 8px;
+  position: relative;
+  z-index: 2;
+  animation: zm-pop 0.7s var(--spring) both;
+  animation-fill-mode: backwards;
+}
+
+.zm-auth .card {
+  background: #fff;
+  border-radius: 23px;
+  padding: 30px 26px;
+  box-shadow: 0 10px 30px #3b20100f;
+  cursor: default;
+  display: block;
+  overflow: visible;
+  transition: none;
+}
+
+.zm-auth .card:hover,
+.zm-auth .card:active {
+  transform: none;
+  border-radius: 23px;
+}
+
+.zm-auth h1 {
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  letter-spacing: -0.02em;
+  animation: none;
+}
+
+.zm-auth .sub {
+  text-align: center;
+  color: var(--mute);
+  margin: 4px 0 20px;
+}
+
+.zm-auth label {
+  display: block;
+  font-weight: 700;
+  font-size: 14px;
+  margin: 14px 0 6px;
+}
+
+.zm-auth .f {
+  display: flex;
+  background: #f4f0ee;
+  border-radius: 13px;
+  border: 2px solid transparent;
+  transition: 0.2s;
+}
+
+.zm-auth .f:focus-within {
+  border-color: #b3adf7;
+  background: #fff;
+}
+
+.zm-auth input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 16px;
+  padding: 12px 14px;
+  outline: 0;
+  color: var(--ink);
+}
+
+.zm-auth button {
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  overflow: visible;
+  transition: none;
+}
+
+.zm-auth button:hover,
+.zm-auth button:active {
+  transform: none;
+}
+
+.zm-auth button:focus-visible,
+.zm-auth a:focus-visible {
+  outline: 3px solid #b3adf7;
+  outline-offset: 2px;
+}
+
+.zm-auth .eye {
+  background: none;
+  color: var(--mute);
+  padding: 0 14px;
+  font-size: 13px;
+  flex: none;
+}
+
+.zm-auth .go {
+  width: 100%;
+  margin-top: 20px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--ink);
+  color: #fff;
+  font-weight: 700;
+  transition: transform 0.3s var(--spring);
+}
+
+.zm-auth .go:hover {
+  transform: translateY(-2px);
+}
+
+.zm-auth .go:active {
+  transform: scale(0.97);
+}
+
+.zm-auth .go:disabled {
+  background: #2c8a66;
+  opacity: 1;
+  pointer-events: none;
+}
+
+.zm-auth .meter {
+  height: 5px;
+  border-radius: 5px;
+  background: #f4f0ee;
+  margin-top: 8px;
+  overflow: hidden;
+}
+
+.zm-auth .meter i {
+  display: block;
+  height: 100%;
+  width: 0;
+  transition: 0.4s var(--spring);
+}
+
+.zm-auth .msg {
+  min-height: 20px;
+  margin-top: 10px;
+  font-size: 14px;
+  color: #b4233a;
+  text-align: center;
+}
+
+.zm-auth .alt {
+  text-align: center;
+  padding: 14px;
+  color: var(--mute);
+  font-size: 14px;
+}
+
+.zm-auth .alt a {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.zm-auth .shake {
+  animation: zm-shake 0.4s;
+}
+
+.zm-auth .bit {
+  position: fixed;
+  width: 250px;
+  padding: 16px;
+  border-radius: 20px;
+  background: #fff;
+  border: 1px solid #eee5e0;
+  box-shadow: 0 14px 34px #3b201012;
+  font-size: 14px;
+  rotate: var(--r);
+  translate: calc(var(--mx, 0px) * var(--d)) calc(var(--my, 0px) * var(--d));
+  transition: translate 0.5s ease-out;
+  animation: zm-in 0.9s var(--spring) both, zm-float 7s ease-in-out infinite alternate;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.zm-auth .bit b {
+  display: block;
+  margin-bottom: 5px;
+}
+
+.zm-auth .bit p {
+  color: var(--mute);
+  line-height: 1.45;
+}
+
+.zm-auth .note {
+  width: 180px;
+  border: 0;
+  font-weight: 700;
+  font-size: 18px;
+  line-height: 1.35;
+  border-radius: 8px;
+}
+
+.zm-auth .code {
+  display: flex;
+  justify-content: flex-start;
+  align-items: stretch;
+  gap: 5px;
+  margin-top: 10px;
+  margin-bottom: 0;
+  letter-spacing: 0;
+  font-size: 18px;
+  font-weight: 400;
+}
+
+.zm-auth .code span {
+  flex: 1;
+  text-align: center;
+  background: var(--lav);
+  border-radius: 8px;
+  padding: 7px 0;
+  font-weight: 700;
+  font-size: 18px;
+  animation: zm-digit 0.5s var(--spring) both;
+}
+
+.zm-auth .tag {
+  display: inline-block;
+  margin-top: 10px;
+  padding: 3px 10px;
+  border-radius: 20px;
+  background: var(--mint);
+  font-size: 12px;
+}
+
+.zm-auth .tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  position: relative;
+  margin-bottom: 22px;
+  background: #f4f0ee;
+  border-radius: 14px;
+  padding: 4px;
+}
+
+.zm-auth .tabs button {
+  position: relative;
+  z-index: 1;
+  background: none;
+  padding: 10px;
+  font-weight: 700;
+  color: var(--mute);
+  border-radius: 11px;
+  transition: color 0.3s;
+}
+
+.zm-auth .tabs button[aria-selected="true"] {
+  color: var(--ink);
+}
+
+.zm-auth .pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  margin-bottom: 0;
+  border-radius: 11px;
+  background: #fff;
+  box-shadow: 0 2px 8px #3b20101a;
+  transition: transform 0.55s var(--spring);
+}
+
+.zm-auth .reg .pill {
+  transform: translateX(100%);
+}
+
+.zm-auth .view {
+  overflow: hidden;
+  margin: 0 -8px;
+  transition: height 0.55s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.zm-auth .track {
+  display: flex;
+  align-items: flex-start;
+  transition: transform 0.6s cubic-bezier(0.7, 0, 0.2, 1);
+}
+
+.zm-auth .reg .track {
+  transform: translateX(-100%);
+}
+
+.zm-auth form {
+  flex: 0 0 100%;
+  padding: 0 8px 4px;
+}
+
+.zm-auth form > * {
+  transition: opacity 0.4s, translate 0.6s var(--spring);
+}
+
+.zm-auth form[inert] > * {
+  opacity: 0;
+  translate: -30px;
+}
+
+.zm-auth #daftar[inert] > * {
+  translate: 30px;
+}
+
+.zm-auth form > :nth-child(2) {
+  transition-delay: 0.04s;
+}
+.zm-auth form > :nth-child(3) {
+  transition-delay: 0.08s;
+}
+.zm-auth form > :nth-child(4) {
+  transition-delay: 0.12s;
+}
+.zm-auth form > :nth-child(5) {
+  transition-delay: 0.16s;
+}
+.zm-auth form > :nth-child(6) {
+  transition-delay: 0.2s;
+}
+.zm-auth form > :nth-child(n + 7) {
+  transition-delay: 0.24s;
+}
+
+.zm-auth .or {
+  text-align: center;
+  color: var(--mute);
+  font-size: 13px;
+  margin: 4px 0;
+}
+
+.zm-auth .soc {
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 13px;
+  background: #fff;
+  border: 1px solid #e6ded9;
+  font-weight: 700;
+  color: var(--ink);
+  transition: transform 0.3s var(--spring);
+}
+
+.zm-auth .soc:hover {
+  transform: translateY(-2px);
+}
+
+.zm-auth .links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  margin: 2px 0 10px;
+}
+
+.zm-auth .links button {
+  background: none;
+  font-size: 13px;
+  text-decoration: underline;
+  color: var(--mute);
+  padding: 4px;
+}
+
+.zm-auth dialog {
+  margin: auto;
+  width: min(92vw, 380px);
+  border: 0;
+  border-radius: 24px;
+  padding: 24px;
+  color: var(--ink);
+  background: #fff;
+}
+
+.zm-auth dialog[open] {
+  animation: zm-pop 0.5s var(--spring);
+}
+
+.zm-auth dialog::backdrop {
+  background: #0d091266;
+  backdrop-filter: blur(5px);
+}
+
+.zm-auth dialog h2 {
+  font-size: 21px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.zm-auth dialog p {
+  color: var(--mute);
+  font-size: 14px;
+  line-height: 1.5;
+  margin-top: 8px;
+}
+
+.zm-auth dialog .f {
+  margin-top: 10px;
+}
+
+.zm-auth dialog #out {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.zm-auth .soc.g,
+.zm-auth .soc.z {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.zm-auth .ic {
+  width: 22px;
+  height: 22px;
+  border-radius: 0;
+  background: transparent;
+  display: block;
+  flex: none;
+  color: #4285f4;
+  line-height: 22px;
+  stroke: none;
+  fill: none;
+}
+
+.zm-auth .ic img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+@keyframes zm-pop {
+  from {
+    opacity: 0;
+    transform: translateY(30px) scale(0.94);
+  }
+}
+
+@keyframes zm-in {
+  from {
+    opacity: 0;
+    scale: 0.7;
+  }
+}
+
+@keyframes zm-float {
+  to {
+    transform: translateY(-16px) rotate(2deg);
+  }
+}
+
+@keyframes zm-digit {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@keyframes zm-shake {
+  25% {
+    transform: translateX(-9px);
+  }
+  50% {
+    transform: translateX(7px);
+  }
+  75% {
+    transform: translateX(-4px);
+  }
+}
+
+@media (max-width: 920px) {
+  .zm-auth .bit {
+    display: none;
+  }
+}
+
+@media (min-width: 921px) and (max-width: 1199px) {
+  .zm-auth .bit {
+    width: 210px;
+    font-size: 13px;
+  }
+  .zm-auth .note {
+    width: 160px;
+    font-size: 16px;
+  }
+}
+
+@media (min-width: 600px) and (max-width: 920px) {
+  .zm-auth {
+    padding-top: 110px;
+    padding-bottom: 110px;
+  }
+  .zm-auth .shell {
+    width: 420px;
+  }
+  .zm-auth .bit {
+    display: block;
+    width: 200px;
+    font-size: 13px;
+    left: auto;
+  }
+  .zm-auth .note {
+    width: 150px;
+    font-size: 15px;
+  }
+  .zm-auth .bit:nth-of-type(2) {
+    left: -40px !important;
+    top: 3% !important;
+  }
+  .zm-auth .bit:nth-of-type(3) {
+    right: -30px !important;
+    top: 4% !important;
+  }
+  .zm-auth .bit:nth-of-type(6) {
+    left: -30px !important;
+    top: auto !important;
+    bottom: 2% !important;
+  }
+  .zm-auth .bit:nth-of-type(7) {
+    right: -30px !important;
+    bottom: 3% !important;
+  }
+  .zm-auth .bit:nth-of-type(4),
+  .zm-auth .bit:nth-of-type(5) {
+    display: none;
+  }
+}
+
+@media (max-width: 599px) {
+  .zm-auth {
+    place-items: start center;
+    padding: calc(70px + env(safe-area-inset-top, 0px)) 10px
+      calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+  .zm-auth .brand {
+    top: calc(20px + env(safe-area-inset-top, 0px));
+  }
+  .zm-auth .card {
+    padding: 20px 16px;
+  }
+  .zm-auth h1 {
+    font-size: 23px;
+  }
+  .zm-auth .shell {
+    border-radius: 26px;
+  }
+}
+
+@media (hover: none) {
+  .zm-auth .soc:hover,
+  .zm-auth .go:hover {
+    transform: none;
+  }
+}
+

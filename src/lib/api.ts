@@ -32,6 +32,11 @@ export function isZamailEmail(email: string): boolean {
   return /^[^\s@]+@zamail\.web\.id$/i.test(email.trim());
 }
 
+export function normalizeZamailEmail(raw: string): string {
+  const value = raw.trim().toLowerCase();
+  return value && !value.includes('@') ? `${value}@zamail.web.id` : value;
+}
+
 export class ApiError extends Error {
   status: number;
 
@@ -257,11 +262,16 @@ export async function loginUser(email: string, password: string): Promise<AuthRe
 export async function registerUser(
   name: string,
   email: string,
-  password: string
+  password: string,
+  phone?: string
 ): Promise<AuthResponse> {
+  const body: Record<string, string> = {action: 'register', name, email, password};
+  if (phone && phone.trim()) {
+    body.phone = phone.trim();
+  }
   const res = await requestJson<Record<string, unknown>>('/auth.php', {
     method: 'POST',
-    body: {action: 'register', name, email, password},
+    body,
   });
   const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
     string,
