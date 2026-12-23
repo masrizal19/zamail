@@ -7,25 +7,26 @@ import {
   MailItem,
 } from '../types';
 
-const DEFAULT_API_BASE_URL = 'https://www.zamail.web.id/api';
+const DEFAULT_API_BASE_URL = '/api';
 
-function ensureHttpsUrl(rawUrl: string): string {
+function normalizeApiBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return DEFAULT_API_BASE_URL;
+  if (trimmed.startsWith('/')) return trimmed;
   if (/^https:\/\//i.test(trimmed)) return trimmed;
   if (/^http:\/\//i.test(trimmed)) {
     return trimmed.replace(/^http:\/\//i, 'https://');
   }
-  return `https://${trimmed.replace(/^\/+/, '')}`;
+  return `https://${trimmed}`;
 }
 
-export const API_BASE_URL = ensureHttpsUrl(
+export const API_BASE_URL = normalizeApiBaseUrl(
   import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL
 );
 
 export function apiUrl(path: string): string {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return ensureHttpsUrl(`${API_BASE_URL}${normalizedPath}`);
+  return `${API_BASE_URL}${normalizedPath}`;
 }
 
 export function isZamailEmail(email: string): boolean {
@@ -531,7 +532,10 @@ export async function createShareLink(
   if (!shareUrl) {
     throw new ApiError(500, 'Server tidak mengembalikan share_url.');
   }
-  return {share_url: ensureHttpsUrl(shareUrl)};
+  const resolvedShareUrl = shareUrl.startsWith('/')
+    ? `${window.location.origin}${shareUrl}`
+    : normalizeApiBaseUrl(shareUrl);
+  return {share_url: resolvedShareUrl};
 }
 
 function normalizeApiKeyRecord(raw: Record<string, unknown>): ApiKeyRecord {
