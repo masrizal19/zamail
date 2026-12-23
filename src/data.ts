@@ -1,9 +1,20 @@
-import {AuthUser, BoardCategory, MailItem, ViewKey} from './types';
+import {AuthUser, BoardCategory, MailItem, ProfileSettings, ViewKey} from './types';
 
 export const TOKEN_STORAGE_KEY = 'zamail_token';
 export const USER_STORAGE_KEY = 'zamail_user';
 export const API_KEY_STORAGE_KEY = 'zamail_api_key';
+export const PROFILE_STORAGE_KEY = 'zamailProfil';
 export const TTL = 300000; // 5 minutes in ms
+
+export const DEFAULT_PROFILE: ProfileSettings = {
+  nama: 'Akun saya',
+  user: 'akunsaya',
+  foto: '',
+  privat: false,
+  hideotp: false,
+  notif: true,
+  calm: false,
+};
 
 export const ICON_PATHS: Record<ViewKey, [string, string]> = {
   arc: ['M3 4h18v4H3zM5 8v12h14V8M9 12h6', '#526c99'],
@@ -133,6 +144,68 @@ export function saveApiKey(apiKey: string): void {
   } catch {
     // ignore storage errors
   }
+}
+
+export function sanitizeHandle(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@/, '')
+    .replace(/[^a-z0-9._]/g, '');
+  if (cleaned.length >= 3) return cleaned.slice(0, 20);
+  return 'akunsaya';
+}
+
+export function loadProfile(fallbackUser?: AuthUser | null): ProfileSettings {
+  let stored: Partial<ProfileSettings> = {};
+  try {
+    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        stored = parsed as Partial<ProfileSettings>;
+      }
+    }
+  } catch {
+    stored = {};
+  }
+
+  const fallbackName =
+    fallbackUser?.display_name || fallbackUser?.name || DEFAULT_PROFILE.nama;
+  const fallbackHandle = fallbackUser?.email
+    ? sanitizeHandle(fallbackUser.email.split('@')[0])
+    : DEFAULT_PROFILE.user;
+
+  return {
+    nama:
+      typeof stored.nama === 'string' && stored.nama.trim()
+        ? stored.nama
+        : fallbackName,
+    user:
+      typeof stored.user === 'string' && /^[a-z0-9._]{3,20}$/.test(stored.user)
+        ? stored.user
+        : fallbackHandle,
+    foto: typeof stored.foto === 'string' ? stored.foto : DEFAULT_PROFILE.foto,
+    privat: typeof stored.privat === 'boolean' ? stored.privat : DEFAULT_PROFILE.privat,
+    hideotp: typeof stored.hideotp === 'boolean' ? stored.hideotp : DEFAULT_PROFILE.hideotp,
+    notif: typeof stored.notif === 'boolean' ? stored.notif : DEFAULT_PROFILE.notif,
+    calm: typeof stored.calm === 'boolean' ? stored.calm : DEFAULT_PROFILE.calm,
+  };
+}
+
+export function saveProfile(profile: ProfileSettings): boolean {
+  try {
+    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getAvatarInitial(nama: string): string {
+  const trimmed = nama.trim();
+  if (!trimmed || trimmed === DEFAULT_PROFILE.nama) return 'Z';
+  return Array.from(trimmed)[0].toUpperCase();
 }
 
 export function isInView(m: MailItem, v: ViewKey): boolean {

@@ -1,35 +1,32 @@
-import {ICON_PATHS, isInView, VIEWS} from '../data';
-import {AuthUser, MailItem, ViewKey} from '../types';
+import {getAvatarInitial, ICON_PATHS, isInView, VIEWS} from '../data';
+import {MailItem, ProfileSettings, ViewKey} from '../types';
 import {PathIcon, ZamailLogoMark} from './Icons';
 
 interface SidebarProps {
   mail: MailItem[];
   view: ViewKey;
-  user: AuthUser | null;
-  hasToken: boolean;
+  profile: ProfileSettings;
+  profileMenuOpen: boolean;
   onSelectView: (view: ViewKey) => void;
   onSimulateOtp: () => void;
   onOpenAria: () => void;
-  onOpenAccount: () => void;
-  onLogout: () => void;
+  onOpenProfileMenu: (anchor: HTMLElement) => void;
   onCloseDrawer: () => void;
 }
 
 export function Sidebar({
   mail,
   view,
-  user,
-  hasToken,
+  profile,
+  profileMenuOpen,
   onSelectView,
   onSimulateOtp,
   onOpenAria,
-  onOpenAccount,
-  onLogout,
+  onOpenProfileMenu,
   onCloseDrawer,
 }: SidebarProps) {
-  const accountLabel =
-    user?.display_name || user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
-  const accountInitial = (accountLabel[0] || 'Z').toUpperCase();
+  const accountLabel = profile.nama || 'Akun saya';
+  const accountInitial = getAvatarInitial(accountLabel);
 
   const handleAction = (fn: () => void) => {
     fn();
@@ -93,39 +90,26 @@ export function Sidebar({
         </div>
       </button>
 
-      <div
+      <button
+        type="button"
         className="me"
-        role="button"
-        tabIndex={0}
-        aria-label="Akun saya dan pengaturan API"
-        title="Akun saya"
-        onClick={() => handleAction(onOpenAccount)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            handleAction(onOpenAccount);
-          }
+        aria-haspopup="menu"
+        aria-expanded={profileMenuOpen}
+        aria-label="Menu profil"
+        title={accountLabel}
+        onClick={(e) => {
+          const el = e.currentTarget;
+          onOpenProfileMenu(el);
         }}
       >
-        <i>{accountInitial}</i>
-        <span>{accountLabel}</span>
-      </div>
-
-      {hasToken && (
-        <button
-          type="button"
-          className="nav"
-          id="logout-nav"
-          title="Keluar Akun"
-          aria-label="Keluar Akun"
-          onClick={() => handleAction(onLogout)}
+        <i
+          className="ava"
+          style={profile.foto ? {backgroundImage: `url("${profile.foto}")`} : undefined}
         >
-          <i>
-            <PathIcon d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
-          </i>
-          <em>Keluar Akun</em>
-        </button>
-      )}
+          {profile.foto ? '' : accountInitial}
+        </i>
+        <span>{accountLabel}</span>
+      </button>
     </aside>
   );
 }

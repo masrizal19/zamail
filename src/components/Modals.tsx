@@ -51,6 +51,7 @@ interface ModalsProps {
   onLogin: (email: string, password: string) => Promise<void>;
   onRegister: (name: string, email: string, password: string) => Promise<void>;
   onApplyToken: (token: string) => Promise<void>;
+  onAskLogout: () => void;
   onLogout: () => Promise<void>;
   onRefreshSettings: () => Promise<void>;
   onCreateApiKey: (appName: string) => Promise<void>;
@@ -81,6 +82,7 @@ export function Modals({
   onLogin,
   onRegister,
   onApplyToken,
+  onAskLogout,
   onLogout,
   onRefreshSettings,
   onCreateApiKey,
@@ -545,7 +547,7 @@ export function Modals({
                     Pakai Token
                   </button>
                   {token && (
-                    <button type="button" disabled={busy} onClick={() => void onLogout()}>
+                    <button type="button" disabled={busy} onClick={onAskLogout}>
                       Keluar
                     </button>
                   )}
@@ -712,6 +714,25 @@ export function Modals({
                 </div>
               </>
             )}
+          </>
+        )}
+        {modal.type === 'confirmLogout' && (
+          <>
+            <h2>Keluar dari ZAMAIL?</h2>
+            <div className="body">Email dan profil tetap tersimpan di akun dan browser ini.</div>
+            <div className="acts">
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                onClick={() => void onLogout()}
+              >
+                Ya, keluar
+              </button>
+              <button type="button" onClick={onClose}>
+                Batal
+              </button>
+            </div>
           </>
         )}
       </div>

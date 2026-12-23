@@ -4,6 +4,7 @@ import {LoginView} from './components/LoginView';
 import {MailCard} from './components/MailCard';
 import {MailDetail} from './components/MailDetail';
 import {Modals} from './components/Modals';
+import {ProfileSystem} from './components/ProfileSystem';
 import {RightRail} from './components/RightRail';
 import {Sidebar} from './components/Sidebar';
 import {
@@ -14,9 +15,11 @@ import {
   loadApiKey,
   loadAuthToken,
   loadAuthUser,
+  loadProfile,
   saveApiKey,
   saveAuthToken,
   saveAuthUser,
+  saveProfile,
   VIEWS,
 } from './data';
 import {
@@ -48,6 +51,8 @@ import {
   DraftAttachmentFile,
   MailItem,
   ModalState,
+  ProfileSettings,
+  SettingsTab,
   ViewKey,
 } from './types';
 
@@ -89,6 +94,11 @@ export default function App() {
   const [fabLow, setFabLow] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>({type: 'none'});
+  const [profile, setProfile] = useState<ProfileSettings>(() => loadProfile(loadAuthUser()));
+  const [profileMenuAnchor, setProfileMenuAnchor] = useState<HTMLElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('profil');
+  const [goodbyeOpen, setGoodbyeOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -97,6 +107,7 @@ export default function App() {
   const mainRef = useRef<HTMLElement>(null);
   const lastScrollRef = useRef(0);
   const prevViewPosRef = useRef(0);
+  const lastProfileTriggerRef = useRef<HTMLElement | null>(null);
   const enterTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const freshTimerRef = useRef<number | null>(null);
@@ -127,11 +138,83 @@ export default function App() {
     setCurrentId(null);
     setDrawerOpen(false);
     setModal({type: 'none'});
+    setProfileMenuAnchor(null);
+    setSettingsOpen(false);
     document.body.classList.remove('leave');
     if (redirectToLogin) {
       window.location.hash = 'login';
     }
   }, []);
+
+  // Sync profile visual preferences onto document.body
+  useEffect(() => {
+    document.body.classList.toggle('hideotp', profile.hideotp);
+    document.body.classList.toggle('nonotif', !profile.notif);
+    document.body.classList.toggle('calm', profile.calm);
+  }, [profile.hideotp, profile.notif, profile.calm]);
+
+  // Keep background app inert while settings or goodbye dialog is open
+  useEffect(() => {
+    const el = appRef.current as (HTMLDivElement & {inert?: boolean}) | null;
+    if (el) {
+      el.inert = settingsOpen || goodbyeOpen;
+    }
+  }, [settingsOpen, goodbyeOpen]);
+
+  const handleUpdateProfile = useCallback(
+    (next: ProfileSettings, toastMessage?: string): boolean => {
+      setProfile(next);
+      const ok = saveProfile(next);
+      if (toastMessage) showToast(toastMessage);
+      return ok;
+    },
+    [showToast]
+  );
+
+  const handleOpenProfileMenu = useCallback(
+    (anchor: HTMLElement) => {
+      if (profileMenuAnchor === anchor) {
+        setProfileMenuAnchor(null);
+        return;
+      }
+      lastProfileTriggerRef.current = anchor;
+      setProfileMenuAnchor(anchor);
+    },
+    [profileMenuAnchor]
+  );
+
+  const handleCloseProfileMenu = useCallback((restoreFocus = false) => {
+    setProfileMenuAnchor(null);
+    if (restoreFocus) {
+      lastProfileTriggerRef.current?.focus();
+    }
+  }, []);
+
+  const handleOpenSettings = useCallback((tab: SettingsTab = 'profil') => {
+    setProfileMenuAnchor(null);
+    setDrawerOpen(false);
+    setModal({type: 'none'});
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+    lastProfileTriggerRef.current?.focus();
+  }, []);
+
+  const handleAskLogout = useCallback(() => {
+    setProfileMenuAnchor(null);
+    setDrawerOpen(false);
+    setSettingsOpen(false);
+    setModal({type: 'confirmLogout'});
+  }, []);
+
+  const handleReenterLogin = useCallback(() => {
+    setGoodbyeOpen(false);
+    window.location.hash = 'login';
+    showToast('Silakan masuk kembali');
+  }, [showToast]);
 
   const handleApiFailure = useCallback(
     (err: unknown, fallbackMessage: string) => {
@@ -172,6 +255,7 @@ export default function App() {
         if (sessionUser) {
           setUser(sessionUser);
           saveAuthUser(sessionUser);
+          setProfile(loadProfile(sessionUser));
         }
         setMail(items);
         try {
@@ -749,6 +833,8 @@ export default function App() {
     saveAuthUser(res.user);
     setToken(res.token);
     setUser(res.user);
+    setProfile(loadProfile(res.user));
+    setGoodbyeOpen(false);
     setApiError('');
     setModal({type: 'none'});
     const cleanPath = window.location.pathname === '/login' ? '/' : window.location.pathname;
@@ -815,6 +901,7 @@ export default function App() {
       clearLocalSession(true);
       setApiError('');
       setBusy(false);
+      setGoodbyeOpen(true);
       showToast('Berhasil keluar');
     }
   };
@@ -922,6 +1009,28 @@ export default function App() {
     lastScrollRef.current = y;
   };
 
+  const profileSystemNode = (
+    <ProfileSystem
+      profile={profile}
+      menuAnchor={profileMenuAnchor}
+      settingsOpen={settingsOpen}
+      settingsTab={settingsTab}
+      goodbyeOpen={goodbyeOpen}
+      onUpdateProfile={handleUpdateProfile}
+      onCloseMenu={handleCloseProfileMenu}
+      onOpenSettings={handleOpenSettings}
+      onCloseSettings={handleCloseSettings}
+      onChangeTab={setSettingsTab}
+      onOpenApiModal={(tab = 'ingest') => {
+        setDrawerOpen(false);
+        setModal({type: 'account', tab});
+      }}
+      onAskLogout={handleAskLogout}
+      onReenterLogin={handleReenterLogin}
+      onToast={showToast}
+    />
+  );
+
   if (!token) {
     return (
       <>
@@ -931,6 +1040,7 @@ export default function App() {
           onRegister={handleGateRegister}
           onAuthComplete={handleAuthComplete}
         />
+        {profileSystemNode}
         <div className={`toast ${toastVisible ? 'show' : ''}`} id="toast" role="status">
           {toastMsg}
         </div>
@@ -939,55 +1049,55 @@ export default function App() {
   }
 
   return (
-    <div
-      ref={appRef}
-      className={`app ${drawerOpen ? 'drawer' : ''} ${currentMail ? 'is-reading' : ''}`}
-    >
-      {/* Mobile top bar */}
-      <div id="mbar">
-        <button
-          type="button"
-          id="menu"
-          aria-label="Menu"
-          onClick={() => setDrawerOpen(true)}
-        >
-          ☰
-        </button>
-        <span id="slot">
-          <input
-            className="search"
-            value={query}
-            onChange={(e) => handleQueryChange(e.target.value)}
-            placeholder="⌕ Cari email"
-            aria-label="Cari email"
-          />
-        </span>
-        <button
-          type="button"
-          id="maria"
-          aria-label="Ringkasan Aria"
-          onClick={() => setModal({type: 'aria'})}
-        >
-          ✦
-        </button>
-      </div>
+    <>
+      <div
+        ref={appRef}
+        className={`app ${drawerOpen ? 'drawer' : ''} ${currentMail ? 'is-reading' : ''}`}
+      >
+        {/* Mobile top bar */}
+        <div id="mbar">
+          <button
+            type="button"
+            id="menu"
+            aria-label="Menu"
+            onClick={() => setDrawerOpen(true)}
+          >
+            ☰
+          </button>
+          <span id="slot">
+            <input
+              className="search"
+              value={query}
+              onChange={(e) => handleQueryChange(e.target.value)}
+              placeholder="⌕ Cari email"
+              aria-label="Cari email"
+            />
+          </span>
+          <button
+            type="button"
+            id="maria"
+            aria-label="Ringkasan Aria"
+            onClick={() => setModal({type: 'aria'})}
+          >
+            ✦
+          </button>
+        </div>
 
-      {/* Mobile drawer scrim */}
-      <div id="scrim" onClick={() => setDrawerOpen(false)} />
+        {/* Mobile drawer scrim */}
+        <div id="scrim" onClick={() => setDrawerOpen(false)} />
 
-      {/* Left icon rail / mobile drawer */}
-      <Sidebar
-        mail={mail}
-        view={view}
-        user={user}
-        hasToken={Boolean(token)}
-        onSelectView={handleSelectView}
-        onSimulateOtp={handleSimulateOtp}
-        onOpenAria={() => setModal({type: 'aria'})}
-        onOpenAccount={() => setModal({type: 'account', tab: 'auth'})}
-        onLogout={() => void handleLogout()}
-        onCloseDrawer={() => setDrawerOpen(false)}
-      />
+        {/* Left icon rail / mobile drawer */}
+        <Sidebar
+          mail={mail}
+          view={view}
+          profile={profile}
+          profileMenuOpen={Boolean(profileMenuAnchor)}
+          onSelectView={handleSelectView}
+          onSimulateOtp={handleSimulateOtp}
+          onOpenAria={() => setModal({type: 'aria'})}
+          onOpenProfileMenu={handleOpenProfileMenu}
+          onCloseDrawer={() => setDrawerOpen(false)}
+        />
 
       {/* Main workspace */}
       <main
@@ -1201,12 +1311,11 @@ export default function App() {
         mail={mail}
         apps={apps}
         selectedApp={selectedApp}
-        user={user}
-        hasToken={Boolean(token)}
+        profile={profile}
+        profileMenuOpen={Boolean(profileMenuAnchor)}
         onSelectApp={handleSelectApp}
         onOpenAria={() => setModal({type: 'aria'})}
-        onOpenAccount={() => setModal({type: 'account', tab: 'auth'})}
-        onLogout={() => void handleLogout()}
+        onOpenProfileMenu={handleOpenProfileMenu}
       />
 
       {/* Mobile bottom nav */}
@@ -1259,6 +1368,7 @@ export default function App() {
         onLogin={handleLogin}
         onRegister={handleRegister}
         onApplyToken={handleApplyToken}
+        onAskLogout={handleAskLogout}
         onLogout={handleLogout}
         onRefreshSettings={handleRefreshSettings}
         onCreateApiKey={handleCreateApiKey}
@@ -1270,11 +1380,15 @@ export default function App() {
         }}
         onTestIngest={handleTestIngest}
       />
+      </div>
+
+      {/* Profile menu, Settings window & Goodbye screen */}
+      {profileSystemNode}
 
       {/* Toast */}
       <div className={`toast ${toastVisible ? 'show' : ''}`} id="toast" role="status">
         {toastMsg}
       </div>
-    </div>
+    </>
   );
 }

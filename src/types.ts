@@ -62,6 +62,18 @@ export interface AuthUser {
   phone?: string;
 }
 
+export interface ProfileSettings {
+  nama: string;
+  user: string;
+  foto: string;
+  privat: boolean;
+  hideotp: boolean;
+  notif: boolean;
+  calm: boolean;
+}
+
+export type SettingsTab = 'umum' | 'profil' | 'aman' | 'notif' | 'paket';
+
 export interface ApiKeyRecord {
   id: number | string;
   name: string;
@@ -89,4 +101,5 @@ export type ModalState =
     }
   | { type: 'move'; id: number }
   | { type: 'aria' }
-  | { type: 'account'; tab?: 'auth' | 'ingest' };
+  | { type: 'account'; tab?: 'auth' | 'ingest' }
+  | { type: 'confirmLogout' };

@@ -1,15 +1,15 @@
-import {AuthUser, MailItem} from '../types';
+import {getAvatarInitial} from '../data';
+import {MailItem, ProfileSettings} from '../types';
 
 interface RightRailProps {
   mail: MailItem[];
   apps: string[];
   selectedApp: string;
-  user: AuthUser | null;
-  hasToken: boolean;
+  profile: ProfileSettings;
+  profileMenuOpen: boolean;
   onSelectApp: (app: string) => void;
   onOpenAria: () => void;
-  onOpenAccount: () => void;
-  onLogout: () => void;
+  onOpenProfileMenu: (anchor: HTMLElement) => void;
 }
 
 const CHART_CATEGORIES: Array<{cat: MailItem['cat']; colorVar: string}> = [
@@ -23,18 +23,16 @@ export function RightRail({
   mail,
   apps,
   selectedApp,
-  user,
-  hasToken,
+  profile,
+  profileMenuOpen,
   onSelectApp,
   onOpenAria,
-  onOpenAccount,
-  onLogout,
+  onOpenProfileMenu,
 }: RightRailProps) {
   const live = mail.filter((m) => !m.del);
   const unreadTotal = live.filter((m) => m.unread).length;
-  const accountLabel =
-    user?.display_name || user?.name || user?.email || (hasToken ? 'Akun aktif' : 'Akun saya');
-  const accountInitial = (accountLabel[0] || 'Z').toUpperCase();
+  const accountLabel = profile.nama || 'Akun saya';
+  const accountInitial = getAvatarInitial(accountLabel);
 
   const days = Array.from({length: 7}, (_, i) => {
     const d = new Date();
@@ -51,22 +49,23 @@ export function RightRail({
 
   return (
     <section id="side">
-      <div
+      <button
+        type="button"
         className="who"
-        role="button"
-        tabIndex={0}
-        aria-label="Akun saya dan pengaturan API"
-        onClick={onOpenAccount}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onOpenAccount();
-          }
-        }}
+        aria-haspopup="menu"
+        aria-expanded={profileMenuOpen}
+        aria-label="Menu profil"
+        onClick={(e) => onOpenProfileMenu(e.currentTarget)}
       >
-        <div className="face">{accountInitial}</div>
-        {accountLabel}
-      </div>
+        <div
+          className="face ava"
+          style={profile.foto ? {backgroundImage: `url("${profile.foto}")`} : undefined}
+        >
+          {profile.foto ? '' : accountInitial}
+        </div>
+        <span>{accountLabel}</span>
+        <small>{profile.privat ? 'Profil privat' : `@${profile.user}`}</small>
+      </button>
 
       <button type="button" className="row" id="aria2" onClick={onOpenAria}>
         ✦ <b id="unreadN">{unreadTotal}</b> belum dibaca
@@ -120,19 +119,6 @@ export function RightRail({
           );
         })}
       </div>
-
-      {hasToken && (
-        <button
-          type="button"
-          className="row"
-          id="logout-rail"
-          style={{marginTop: 'auto'}}
-          onClick={onLogout}
-        >
-          Keluar Akun
-          <span>↗</span>
-        </button>
-      )}
     </section>
   );
 }
