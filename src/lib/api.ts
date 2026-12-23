@@ -24,8 +24,9 @@ export const API_BASE_URL = normalizeApiBaseUrl(
 );
 
 export function apiUrl(path: string): string {
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${API_BASE_URL}${normalizedPath}`;
+  const base = API_BASE_URL.replace(/\/+$/, '');
+  const cleanPath = path.replace(/^\/+/, '');
+  return `${base}/${cleanPath}`;
 }
 
 export function isZamailEmail(email: string): boolean {
