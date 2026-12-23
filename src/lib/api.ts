@@ -1,4 +1,11 @@
-import {AuthUser, MailCategory, MailItem} from '../types';
+import {
+  ApiKeyRecord,
+  AttachmentFileMeta,
+  AuthUser,
+  MailCategory,
+  MailFolder,
+  MailItem,
+} from '../types';
 
 const DEFAULT_API_BASE_URL = 'https://www.zamail.web.id/api';
 
@@ -21,6 +28,10 @@ export function apiUrl(path: string): string {
   return ensureHttpsUrl(`${API_BASE_URL}${normalizedPath}`);
 }
 
+export function isZamailEmail(email: string): boolean {
+  return /^[^\s@]+@zamail\.web\.id$/i.test(email.trim());
+}
+
 export class ApiError extends Error {
   status: number;
 
@@ -32,18 +43,21 @@ export class ApiError extends Error {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   token?: string;
   apiKey?: string;
   body?: unknown;
+  formData?: FormData;
 }
 
 async function requestJson<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     Accept: 'application/json',
   };
 
+  if (!options.formData) {
+    headers['Content-Type'] = 'application/json';
+  }
   if (options.token) {
     headers.Authorization = `Bearer ${options.token}`;
   }
@@ -54,7 +68,11 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
   const response = await fetch(apiUrl(endpoint), {
     method: options.method ?? 'GET',
     headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body: options.formData
+      ? options.formData
+      : options.body !== undefined
+      ? JSON.stringify(options.body)
+      : undefined,
   });
 
   const text = await response.text();
@@ -107,44 +125,80 @@ function toBool(val: unknown, fallback = false): boolean {
   return fallback;
 }
 
-function normalizeCategory(val: unknown): MailCategory {
-  const s = String(val ?? 'otp').toLowerCase();
+function normalizeCategory(val: unknown, folder?: string): MailCategory {
+  const s = String(val ?? '').toLowerCase();
   if (s === 'otp' || s === 'upd' || s === 'fin' || s === 'sent') return s;
   if (s === 'update' || s === 'updates') return 'upd';
   if (s === 'finance' || s === 'keuangan') return 'fin';
+  if (folder === 'sent') return 'sent';
   return 'otp';
 }
 
+function normalizeAttachment(raw: Record<string, unknown>): AttachmentFileMeta {
+  const id =
+    raw.id !== undefined && raw.id !== null && String(raw.id).trim() !== ''
+      ? (raw.id as number | string)
+      : undefined;
+  const k = String(raw.k ?? raw.key ?? (id !== undefined ? `srv-${id}` : ''));
+  return {
+    id,
+    k,
+    name: String(raw.name ?? raw.original_name ?? raw.filename ?? 'file'),
+    type: String(raw.type ?? raw.mime_type ?? raw.mime ?? 'application/octet-stream'),
+    size: Number(raw.size ?? raw.file_size ?? 0),
+  };
+}
+
 export function normalizeMailItem(raw: Record<string, unknown>): MailItem {
-  const cat = normalizeCategory(raw.cat ?? raw.category);
+  const rawFolder = typeof raw.folder === 'string' ? raw.folder.toLowerCase() : undefined;
+  const cat = normalizeCategory(raw.cat ?? raw.category, rawFolder);
   const amtRaw = raw.amt ?? raw.amount;
   const pRaw = raw.p ?? raw.progress;
 
   const filesRaw = raw.files ?? raw.attachments;
   const linksRaw = raw.links;
+  let parsedLinks: string[] | undefined;
+  if (Array.isArray(linksRaw)) {
+    parsedLinks = linksRaw.map((l) => String(l)).filter((l) => /^https?:\/\//i.test(l));
+  } else if (typeof linksRaw === 'string' && linksRaw.trim()) {
+    try {
+      const arr = JSON.parse(linksRaw);
+      if (Array.isArray(arr)) {
+        parsedLinks = arr.map((l) => String(l)).filter((l) => /^https?:\/\//i.test(l));
+      }
+    } catch {
+      parsedLinks = undefined;
+    }
+  }
+
   const files = Array.isArray(filesRaw)
     ? filesRaw
         .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
-        .map((f) => ({
-          k: String(f.k ?? f.key ?? ''),
-          name: String(f.name ?? 'file'),
-          type: String(f.type ?? 'application/octet-stream'),
-          size: Number(f.size ?? 0),
-        }))
-        .filter((f) => Boolean(f.k))
+        .map(normalizeAttachment)
+        .filter((f) => Boolean(f.k || f.id !== undefined))
     : undefined;
-  const links = Array.isArray(linksRaw)
-    ? linksRaw.map((l) => String(l)).filter((l) => /^https?:\/\//i.test(l))
-    : undefined;
+
+  const isDel = toBool(raw.del ?? raw.is_deleted, rawFolder === 'trash');
+  const isArc = toBool(raw.arc ?? raw.is_archived, rawFolder === 'archive');
+  const isUnread =
+    raw.unread !== undefined
+      ? toBool(raw.unread, false)
+      : raw.is_unread !== undefined
+      ? toBool(raw.is_unread, false)
+      : raw.is_read !== undefined
+      ? !toBool(raw.is_read, true)
+      : false;
+
+  const deliveredRaw = raw.delivered_internal;
 
   return {
     id: Number(raw.id ?? 0),
     cat,
-    app: String(raw.app ?? raw.app_name ?? raw.sender ?? 'ZAMAIL'),
+    app: String(raw.app ?? raw.app_name ?? raw.recipient ?? raw.sender ?? 'ZAMAIL'),
     title: String(raw.title ?? raw.subject ?? '(Tanpa subjek)'),
     body: String(raw.body ?? raw.message ?? raw.content ?? ''),
     t: toTimestamp(raw.t ?? raw.timestamp ?? raw.created_at),
-    unread: toBool(raw.unread ?? raw.is_unread, false),
+    unread: isUnread,
     code:
       raw.code !== undefined && raw.code !== null
         ? String(raw.code)
@@ -154,12 +208,25 @@ export function normalizeMailItem(raw: Record<string, unknown>): MailItem {
     p: pRaw !== undefined && pRaw !== null ? Number(pRaw) : undefined,
     amt: amtRaw !== undefined && amtRaw !== null ? Number(amtRaw) : undefined,
     star: toBool(raw.star ?? raw.is_starred, false),
-    arc: toBool(raw.arc ?? raw.is_archived, false),
-    del: toBool(raw.del ?? raw.is_deleted, false),
+    arc: isArc,
+    del: isDel,
     spam: toBool(raw.spam ?? raw.is_spam, false),
     like: toBool(raw.like ?? raw.is_liked, false),
+    folder:
+      rawFolder === 'inbox' || rawFolder === 'sent' || rawFolder === 'trash' || rawFolder === 'archive'
+        ? rawFolder
+        : isDel
+        ? 'trash'
+        : isArc
+        ? 'archive'
+        : cat === 'sent'
+        ? 'sent'
+        : 'inbox',
+    recipient: typeof raw.recipient === 'string' ? raw.recipient : undefined,
+    delivered_internal:
+      deliveredRaw !== undefined && deliveredRaw !== null ? toBool(deliveredRaw) : undefined,
     files: files && files.length > 0 ? files : undefined,
-    links: links && links.length > 0 ? links : undefined,
+    links: parsedLinks && parsedLinks.length > 0 ? parsedLinks : undefined,
   };
 }
 
@@ -258,22 +325,29 @@ export async function fetchItems(token: string): Promise<MailItem[]> {
     .map(normalizeMailItem);
 }
 
-export interface SavePayload {
-  action: 'create' | 'update' | 'delete' | 'mark_all_read';
-  id?: number;
-  item?: Partial<MailItem>;
+export interface ItemPatchPayload {
+  id: number;
+  subject?: string;
+  body?: string;
+  category?: MailCategory;
+  folder?: MailFolder;
+  is_unread?: boolean;
+  is_read?: boolean;
+  is_starred?: boolean;
+  is_archived?: boolean;
+  is_spam?: boolean;
+  is_liked?: boolean;
+  is_deleted?: boolean;
+  code?: string;
+  progress?: number;
+  amount?: number;
 }
 
-export async function saveItem(token: string, payload: SavePayload): Promise<MailItem | null> {
-  const res = await requestJson<Record<string, unknown>>('/save.php', {
-    method: 'POST',
+export async function patchItem(token: string, payload: ItemPatchPayload): Promise<MailItem | null> {
+  const res = await requestJson<Record<string, unknown>>('/items.php', {
+    method: 'PATCH',
     token,
-    body: {
-      action: payload.action,
-      id: payload.id,
-      ...(payload.item ?? {}),
-      item: payload.item,
-    },
+    body: payload,
   });
   const rawItem: Record<string, unknown> | null =
     res.item && typeof res.item === 'object'
@@ -284,40 +358,254 @@ export async function saveItem(token: string, payload: SavePayload): Promise<Mai
   return rawItem && rawItem.id !== undefined ? normalizeMailItem(rawItem) : null;
 }
 
-export interface SettingsData {
-  apiKey: string;
+export async function deleteItemPermanently(token: string, id: number): Promise<void> {
+  await requestJson(`/items.php?id=${encodeURIComponent(String(id))}`, {
+    method: 'DELETE',
+    token,
+  });
 }
 
-export async function fetchSettings(token: string): Promise<SettingsData> {
+export interface SaveMessageInput {
+  recipient: string;
+  subject: string;
+  body: string;
+  links: string[];
+  files: Array<{name: string; type: string; size: number; blob?: Blob}>;
+  cat?: MailCategory;
+}
+
+export interface SaveMessageResult {
+  item: MailItem | null;
+  delivered_internal: boolean;
+}
+
+export async function saveMessage(
+  token: string,
+  input: SaveMessageInput
+): Promise<SaveMessageResult> {
+  const uploadableFiles = input.files.filter((f): f is {name: string; type: string; size: number; blob: Blob} =>
+    Boolean(f.blob)
+  );
+
+  let res: Record<string, unknown>;
+  if (uploadableFiles.length > 0) {
+    const fd = new FormData();
+    fd.append('recipient', input.recipient);
+    fd.append('subject', input.subject);
+    fd.append('body', input.body);
+    fd.append('cat', input.cat ?? 'sent');
+    fd.append('links', JSON.stringify(input.links));
+    for (const file of uploadableFiles) {
+      fd.append('files[]', file.blob, file.name);
+    }
+    res = await requestJson<Record<string, unknown>>('/save.php', {
+      method: 'POST',
+      token,
+      formData: fd,
+    });
+  } else {
+    res = await requestJson<Record<string, unknown>>('/save.php', {
+      method: 'POST',
+      token,
+      body: {
+        recipient: input.recipient,
+        subject: input.subject,
+        body: input.body,
+        cat: input.cat ?? 'sent',
+        links: input.links,
+      },
+    });
+  }
+
+  const rawItem: Record<string, unknown> | null =
+    res.item && typeof res.item === 'object'
+      ? (res.item as Record<string, unknown>)
+      : res.data && typeof res.data === 'object'
+      ? (res.data as Record<string, unknown>)
+      : null;
+
+  const deliveredInternal =
+    res.delivered_internal !== undefined
+      ? toBool(res.delivered_internal)
+      : rawItem?.delivered_internal !== undefined
+      ? toBool(rawItem.delivered_internal)
+      : false;
+
+  return {
+    item: rawItem && rawItem.id !== undefined ? normalizeMailItem(rawItem) : null,
+    delivered_internal: deliveredInternal,
+  };
+}
+
+export async function markAllItemsRead(token: string): Promise<void> {
+  await requestJson('/items.php', {
+    method: 'PATCH',
+    token,
+    body: {action: 'mark_all_read'},
+  });
+}
+
+const serverBlobUrlCache = new Map<string, string>();
+
+export async function fetchAttachmentBlobUrl(
+  token: string,
+  attachmentId: number | string
+): Promise<string> {
+  const cacheKey = `${attachmentId}`;
+  const cached = serverBlobUrlCache.get(cacheKey);
+  if (cached) return cached;
+
+  const response = await fetch(
+    apiUrl(`/attachment.php?id=${encodeURIComponent(String(attachmentId))}`),
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }
+  );
+
+  if (!response.ok) {
+    throw new ApiError(response.status, `Gagal memuat lampiran (HTTP ${response.status}).`);
+  }
+
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  serverBlobUrlCache.set(cacheKey, objectUrl);
+  return objectUrl;
+}
+
+export interface ShareResponse {
+  share_url: string;
+}
+
+export async function createShareLink(
+  token: string,
+  messageId: number,
+  ttlHours = 24
+): Promise<ShareResponse> {
+  const res = await requestJson<Record<string, unknown>>('/share.php', {
+    method: 'POST',
+    token,
+    body: {
+      message_id: messageId,
+      ttl_hours: ttlHours,
+    },
+  });
+  const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
+    string,
+    unknown
+  >;
+  const shareUrl = String(dataObj.share_url ?? dataObj.url ?? '');
+  if (!shareUrl) {
+    throw new ApiError(500, 'Server tidak mengembalikan share_url.');
+  }
+  return {share_url: ensureHttpsUrl(shareUrl)};
+}
+
+function normalizeApiKeyRecord(raw: Record<string, unknown>): ApiKeyRecord {
+  return {
+    id: (raw.id ?? raw.key_id ?? '') as number | string,
+    name: String(raw.name ?? raw.app_name ?? raw.label ?? 'Aplikasi Eksternal'),
+    key:
+      typeof raw.api_key === 'string'
+        ? raw.api_key
+        : typeof raw.key === 'string'
+        ? raw.key
+        : undefined,
+    prefix:
+      typeof raw.prefix === 'string'
+        ? raw.prefix
+        : typeof raw.key_prefix === 'string'
+        ? raw.key_prefix
+        : undefined,
+    is_active: toBool(raw.is_active ?? raw.active, true),
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : undefined,
+  };
+}
+
+export interface SettingsResult {
+  keys: ApiKeyRecord[];
+  createdKey?: string;
+}
+
+export async function fetchApiKeys(token: string): Promise<SettingsResult> {
   const res = await requestJson<Record<string, unknown>>('/settings.php', {
     method: 'GET',
     token,
   });
-  const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
-    string,
-    unknown
-  >;
-  return {
-    apiKey: String(dataObj.api_key ?? dataObj.apiKey ?? ''),
-  };
+  const rawList = Array.isArray(res.api_keys)
+    ? res.api_keys
+    : Array.isArray(res.keys)
+    ? res.keys
+    : res.data && typeof res.data === 'object' && Array.isArray((res.data as Record<string, unknown>).api_keys)
+    ? ((res.data as Record<string, unknown>).api_keys as unknown[])
+    : res.data && typeof res.data === 'object' && Array.isArray((res.data as Record<string, unknown>).keys)
+    ? ((res.data as Record<string, unknown>).keys as unknown[])
+    : Array.isArray(res.data)
+    ? res.data
+    : [];
+
+  const keys = rawList
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map(normalizeApiKeyRecord);
+
+  // Fallback for single-key shape
+  if (keys.length === 0) {
+    const singleKey = String(res.api_key ?? res.apiKey ?? '');
+    if (singleKey) {
+      keys.push({
+        id: 'default',
+        name: 'Default Key',
+        key: singleKey,
+        is_active: true,
+      });
+    }
+  }
+
+  return {keys};
 }
 
-export async function saveSettings(
-  token: string,
-  payload: {action: 'save' | 'regenerate'; api_key?: string}
-): Promise<SettingsData> {
+export async function createApiKey(token: string, appName: string): Promise<SettingsResult> {
   const res = await requestJson<Record<string, unknown>>('/settings.php', {
     method: 'POST',
     token,
-    body: payload,
+    body: {action: 'create', name: appName, app_name: appName},
   });
   const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
     string,
     unknown
   >;
-  return {
-    apiKey: String(dataObj.api_key ?? dataObj.apiKey ?? payload.api_key ?? ''),
-  };
+  const createdKey =
+    typeof dataObj.api_key === 'string'
+      ? dataObj.api_key
+      : typeof dataObj.key === 'string'
+      ? dataObj.key
+      : typeof res.api_key === 'string'
+      ? res.api_key
+      : undefined;
+
+  const refreshed = await fetchApiKeys(token).catch(() => ({keys: [] as ApiKeyRecord[]}));
+  return {keys: refreshed.keys, createdKey};
+}
+
+export async function toggleApiKeyActive(
+  token: string,
+  id: number | string,
+  isActive: boolean
+): Promise<void> {
+  await requestJson('/settings.php', {
+    method: 'PATCH',
+    token,
+    body: {id, is_active: isActive},
+  });
+}
+
+export async function deleteApiKey(token: string, id: number | string): Promise<void> {
+  await requestJson(`/settings.php?id=${encodeURIComponent(String(id))}`, {
+    method: 'DELETE',
+    token,
+  });
 }
 
 export async function testIngest(

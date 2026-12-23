@@ -7,15 +7,20 @@ import {
   formatTime,
   ICON_PATHS,
 } from '../data';
+import {fetchAttachmentBlobUrl} from '../lib/api';
 import {fileKind, formatBytes, linkHost, urlOf} from '../lib/attachments';
 import {AttachmentFileMeta, MailItem, ViewKey} from '../types';
 import {PathIcon} from './Icons';
 
+const EDIT_ICON = 'M4 20h4l10.5-10.5-4-4L4 16v4zM13.5 6.5l4 4';
+const SHARE_ICON = 'M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v13';
+
 interface HydratedAttachmentProps {
   file: AttachmentFileMeta;
+  token: string;
 }
 
-function HydratedAttachment({file}: HydratedAttachmentProps) {
+function HydratedAttachment({file, token}: HydratedAttachmentProps) {
   const [url, setUrl] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
 
@@ -23,18 +28,36 @@ function HydratedAttachment({file}: HydratedAttachmentProps) {
     let active = true;
     setUrl(null);
     setMissing(false);
-    void urlOf(file.k).then((resolved) => {
-      if (!active) return;
-      if (resolved) {
-        setUrl(resolved);
-      } else {
-        setMissing(true);
+
+    const resolveAttachment = async () => {
+      // Prefer authenticated server attachment endpoint for cross-device access
+      if (file.id !== undefined && token) {
+        try {
+          const srvUrl = await fetchAttachmentBlobUrl(token, file.id);
+          if (active) setUrl(srvUrl);
+          return;
+        } catch {
+          // Fallback to IndexedDB cache if offline or unavailable
+        }
       }
-    });
+
+      if (file.k) {
+        const localUrl = await urlOf(file.k);
+        if (active) {
+          if (localUrl) setUrl(localUrl);
+          else setMissing(true);
+        }
+        return;
+      }
+
+      if (active) setMissing(true);
+    };
+
+    void resolveAttachment();
     return () => {
       active = false;
     };
-  }, [file.k]);
+  }, [file.id, file.k, token]);
 
   const [emoji, label] = fileKind(file);
   const mediaType = file.type.split('/')[0];
@@ -45,7 +68,7 @@ function HydratedAttachment({file}: HydratedAttachmentProps) {
       <span>
         {file.name}
         <small>
-          {missing ? 'File tidak tersedia di browser ini' : `${label} · ${formatBytes(file.size)}`}
+          {missing ? 'File tidak tersedia di perangkat ini' : `${label} · ${formatBytes(file.size)}`}
         </small>
       </span>
       {url && (
@@ -62,6 +85,7 @@ function HydratedAttachment({file}: HydratedAttachmentProps) {
 
 interface MailDetailProps {
   mail: MailItem;
+  token: string;
   ids: number[];
   now: number;
   isFresh: boolean;
@@ -71,8 +95,11 @@ interface MailDetailProps {
   onArchive: (id: number) => void;
   onSpam: (id: number) => void;
   onDelete: (id: number) => void;
+  onPermanentDelete: (id: number) => void;
   onMarkUnread: (id: number) => void;
   onMove: (id: number) => void;
+  onEdit: (mail: MailItem) => void;
+  onShare: (id: number) => void;
   onToggleStar: (id: number) => void;
   onToggleLike: (id: number) => void;
   onReply: (mail: MailItem) => void;
@@ -109,6 +136,7 @@ function animateEl(
 
 export function MailDetail({
   mail,
+  token,
   ids,
   now,
   isFresh,
@@ -118,8 +146,11 @@ export function MailDetail({
   onArchive,
   onSpam,
   onDelete,
+  onPermanentDelete,
   onMarkUnread,
   onMove,
+  onEdit,
+  onShare,
   onToggleStar,
   onToggleLike,
   onReply,
@@ -235,7 +266,9 @@ export function MailDetail({
   const isSent = mail.cat === 'sent';
   const catLabel = mail.cat !== 'sent' ? CATEGORY_META[mail.cat].name : 'Terkirim';
   const icon = mail.cat !== 'sent' ? ICON_PATHS[mail.cat] : ICON_PATHS.sent;
-  const senderAddr = `${mail.app.toLowerCase().replace(/\s+/g, '')}@zamail`;
+  const senderAddr = mail.app.includes('@')
+    ? mail.app
+    : `${mail.app.toLowerCase().replace(/\s+/g, '')}@zamail.web.id`;
 
   const headingMap = {
     otp: 'Kode OTP Anda',
@@ -300,6 +333,22 @@ export function MailDetail({
             <PathIcon d={DETAIL_ICONS.move} />
           </button>
         )}
+        <button
+          type="button"
+          title="Edit pesan"
+          aria-label="Edit pesan"
+          onClick={() => onEdit(mail)}
+        >
+          <PathIcon d={EDIT_ICON} />
+        </button>
+        <button
+          type="button"
+          title="Bagikan tautan pesan"
+          aria-label="Bagikan tautan pesan"
+          onClick={() => onShare(mail.id)}
+        >
+          <PathIcon d={SHARE_ICON} />
+        </button>
 
         <span className="count">
           {index >= 0 ? index + 1 : 1} dari {ids.length || 1}
@@ -339,14 +388,19 @@ export function MailDetail({
         </div>
 
         <span className="lab">{mail.spam ? 'Spam' : catLabel}</span>
+        {isSent && mail.delivered_internal !== undefined && (
+          <span className="lab" style={{marginLeft: '6px', background: mail.delivered_internal ? 'var(--mint)' : 'var(--peach)'}}>
+            {mail.delivered_internal ? 'Terkirim internal @zamail.web.id' : 'Tersimpan di Terkirim'}
+          </span>
+        )}
 
         <div className="from">
           <div className="av">{(mail.app[0] || 'Z').toUpperCase()}</div>
           <div>
             <b>{isSent ? 'Saya' : mail.app}</b>{' '}
-            <small>&lt;{isSent ? 'saya@zamail' : senderAddr}&gt;</small>
+            <small>&lt;{isSent ? 'saya@zamail.web.id' : senderAddr}&gt;</small>
             <br />
-            <small>kepada {isSent ? mail.app : 'saya'}</small>
+            <small>kepada {isSent ? mail.recipient || mail.app : 'saya'}</small>
           </div>
           <small>{formatTime(mail.t)}</small>
           <button
@@ -374,7 +428,7 @@ export function MailDetail({
             <PathIcon d={icon[0]} />
           </div>
           <h3>{headingMap[mail.cat]}</h3>
-          <small>saya@zamail</small>
+          <small>{isSent ? mail.recipient || mail.app : 'saya@zamail.web.id'}</small>
           <hr />
           <div className="txt">{mail.body}</div>
 
@@ -425,7 +479,11 @@ export function MailDetail({
               <hr />
               <div className="atts">
                 {(mail.files ?? []).map((file) => (
-                  <HydratedAttachment key={file.k} file={file} />
+                  <HydratedAttachment
+                    key={file.id !== undefined ? `srv-${file.id}` : file.k}
+                    file={file}
+                    token={token}
+                  />
                 ))}
                 {safeLinks.map((u) => (
                   <div className="att" key={u}>
@@ -453,6 +511,19 @@ export function MailDetail({
           <PathIcon d={DETAIL_ICONS.fwd} />
           Teruskan
         </button>
+        <button type="button" onClick={() => onShare(mail.id)}>
+          <PathIcon d={SHARE_ICON} />
+          Bagikan
+        </button>
+        {mail.del && (
+          <button
+            type="button"
+            style={{background: 'var(--pink)'}}
+            onClick={() => void runAction('del', () => onPermanentDelete(mail.id))}
+          >
+            Hapus permanen
+          </button>
+        )}
         <button
           type="button"
           className="ic"

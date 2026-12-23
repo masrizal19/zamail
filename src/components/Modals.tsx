@@ -1,15 +1,14 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {CATEGORY_META, formatRupiah} from '../data';
-import {API_BASE_URL} from '../lib/api';
+import {API_BASE_URL, isZamailEmail} from '../lib/api';
 import {
   fileKind,
   formatBytes,
   MAX_ATTACHMENT_BYTES,
   normalizeAttachmentLink,
-  putFile,
 } from '../lib/attachments';
 import {
-  AttachmentFileMeta,
+  ApiKeyRecord,
   AuthUser,
   BoardCategory,
   DraftAttachmentFile,
@@ -33,26 +32,31 @@ interface ModalsProps {
   mail: MailItem[];
   token: string;
   user: AuthUser | null;
-  apiKey: string;
+  apiKeys: ApiKeyRecord[];
+  activeApiKey: string;
   authError: string;
   busy: boolean;
   onClose: () => void;
   onToast: (message: string) => void;
+  onCopy: (text: string, message: string) => boolean;
   onSend: (
     to: string,
     subject: string,
     body: string,
-    files: AttachmentFileMeta[],
-    links: string[],
-    savedLocally: boolean
+    files: DraftAttachmentFile[],
+    links: string[]
   ) => Promise<void>;
+  onSaveEdit: (id: number, subject: string, body: string) => Promise<void>;
   onMove: (id: number, target: BoardCategory) => void;
   onLogin: (email: string, password: string) => Promise<void>;
   onRegister: (name: string, email: string, password: string) => Promise<void>;
   onApplyToken: (token: string) => Promise<void>;
   onLogout: () => Promise<void>;
   onRefreshSettings: () => Promise<void>;
-  onSaveApiKey: (apiKey: string, regenerate?: boolean) => Promise<void>;
+  onCreateApiKey: (appName: string) => Promise<void>;
+  onToggleApiKey: (id: number | string, nextActive: boolean) => Promise<void>;
+  onDeleteApiKey: (id: number | string) => Promise<void>;
+  onSelectActiveApiKey: (key: string) => void;
   onTestIngest: (
     apiKey: string,
     payload: {app: string; title: string; body: string; code: string}
@@ -64,19 +68,25 @@ export function Modals({
   mail,
   token,
   user,
-  apiKey,
+  apiKeys,
+  activeApiKey,
   authError,
   busy,
   onClose,
   onToast,
+  onCopy,
   onSend,
+  onSaveEdit,
   onMove,
   onLogin,
   onRegister,
   onApplyToken,
   onLogout,
   onRefreshSettings,
-  onSaveApiKey,
+  onCreateApiKey,
+  onToggleApiKey,
+  onDeleteApiKey,
+  onSelectActiveApiKey,
   onTestIngest,
 }: ModalsProps) {
   const [to, setTo] = useState('');
@@ -86,8 +96,10 @@ export function Modals({
   const [draftLinks, setDraftLinks] = useState<string[]>([]);
   const [linkInput, setLinkInput] = useState('');
   const [isDragging, setIsDragging] = useState(false);
-  const [savingFiles, setSavingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [editSubject, setEditSubject] = useState('');
+  const [editBody, setEditBody] = useState('');
 
   const [tab, setTab] = useState<'auth' | 'ingest'>('auth');
   const [isRegisterMode, setIsRegisterMode] = useState(false);
@@ -96,10 +108,11 @@ export function Modals({
   const [passwordInput, setPasswordInput] = useState('');
   const [tokenInput, setTokenInput] = useState('');
 
+  const [newKeyName, setNewKeyName] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [ingestApp, setIngestApp] = useState('Web Baru');
+  const [ingestApp, setIngestApp] = useState('Toko Saya');
   const [ingestTitle, setIngestTitle] = useState('Kode OTP baru');
-  const [ingestBody, setIngestBody] = useState('Kode verifikasi untuk web Anda.');
+  const [ingestBody, setIngestBody] = useState('Kode verifikasi untuk masuk.');
   const [ingestCode, setIngestCode] = useState('482913');
 
   useEffect(() => {
@@ -111,13 +124,16 @@ export function Modals({
       setDraftLinks(modal.links ? [...modal.links] : []);
       setLinkInput('');
       setIsDragging(false);
+    } else if (modal.type === 'edit') {
+      setEditSubject(modal.subject);
+      setEditBody(modal.body);
     } else if (modal.type === 'account') {
       setTab(modal.tab ?? 'auth');
       setTokenInput(token);
-      setApiKeyInput(apiKey);
+      setApiKeyInput(activeApiKey);
       setPasswordInput('');
     }
-  }, [modal, token, apiKey]);
+  }, [modal, token, activeApiKey]);
 
   const previewUrls = useMemo(() => {
     return draftFiles.map((f) =>
@@ -161,7 +177,7 @@ export function Modals({
   };
 
   const handleComposeSend = async () => {
-    if (savingFiles || busy) return;
+    if (busy) return;
     const trimmedTo = to.trim();
     const trimmedSubj = subject.trim();
     if (!trimmedTo || !trimmedSubj) {
@@ -176,24 +192,37 @@ export function Modals({
         finalLinks = [...finalLinks, added];
       }
     }
+    await onSend(trimmedTo, trimmedSubj, body, draftFiles, finalLinks);
+  };
 
-    setSavingFiles(true);
-    let savedLocally = true;
-    const metas: AttachmentFileMeta[] = [];
-    try {
-      for (const f of draftFiles) {
-        const k = f.k || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        if (f.blob) {
-          const ok = await putFile(k, f.blob);
-          if (!ok) savedLocally = false;
-        }
-        metas.push({k, name: f.name, type: f.type, size: f.size});
-      }
-      await onSend(trimmedTo, trimmedSubj, body, metas, finalLinks, savedLocally);
-    } finally {
-      setSavingFiles(false);
+  const handleAuthSubmit = () => {
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || !passwordInput) {
+      onToast('Isi email dan kata sandi');
+      return;
+    }
+    if (!isZamailEmail(cleanEmail)) {
+      onToast('Gunakan email @zamail.web.id (contoh: rizal@zamail.web.id)');
+      return;
+    }
+    if (isRegisterMode) {
+      void onRegister(nameInput.trim(), cleanEmail, passwordInput);
+    } else {
+      void onLogin(cleanEmail, passwordInput);
     }
   };
+
+  const exampleIngestPayload = `POST ${API_BASE_URL}/ingest.php\nHeaders:\n  Content-Type: application/json\n  X-API-Key: ${apiKeyInput.trim() || '<API_KEY>'}\n\n${JSON.stringify(
+    {
+      cat: 'otp',
+      app: ingestApp.trim() || 'Toko Saya',
+      title: ingestTitle.trim() || 'Kode OTP baru',
+      body: ingestBody,
+      code: ingestCode.trim() || '482913',
+    },
+    null,
+    2
+  )}`;
 
   const activeMail = mail.filter((m) => !m.del);
   const finMail = activeMail.filter((m) => m.cat === 'fin');
@@ -234,7 +263,7 @@ export function Modals({
           <>
             <h2>Tulis email</h2>
             <input
-              placeholder="Kepada"
+              placeholder="Kepada (contoh: rizal@zamail.web.id)"
               value={to}
               onChange={(e) => setTo(e.target.value)}
               autoFocus
@@ -342,10 +371,41 @@ export function Modals({
               <button
                 type="button"
                 className="add"
-                disabled={busy || savingFiles}
+                disabled={busy}
                 onClick={() => void handleComposeSend()}
               >
-                Kirim
+                {busy ? 'Mengirim…' : 'Kirim'}
+              </button>
+              <button type="button" onClick={onClose}>
+                Batal
+              </button>
+            </div>
+          </>
+        )}
+
+        {modal.type === 'edit' && (
+          <>
+            <h2>Edit pesan</h2>
+            <input
+              placeholder="Subjek"
+              value={editSubject}
+              onChange={(e) => setEditSubject(e.target.value)}
+              autoFocus
+            />
+            <textarea
+              rows={6}
+              placeholder="Isi pesan"
+              value={editBody}
+              onChange={(e) => setEditBody(e.target.value)}
+            />
+            <div className="acts">
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                onClick={() => void onSaveEdit(modal.id, editSubject.trim(), editBody)}
+              >
+                {busy ? 'Menyimpan…' : 'Simpan'}
               </button>
               <button type="button" onClick={onClose}>
                 Batal
@@ -421,7 +481,7 @@ export function Modals({
                   {`Endpoint: ${API_BASE_URL}\nStatus: ${
                     token
                       ? `Terhubung${user?.email ? ` (${user.email})` : ''}`
-                      : 'Belum masuk'
+                      : 'Belum masuk (wajib email @zamail.web.id)'
                   }`}
                 </div>
 
@@ -436,7 +496,7 @@ export function Modals({
                     )}
                     <input
                       type="email"
-                      placeholder="Email"
+                      placeholder="rizal@zamail.web.id"
                       value={emailInput}
                       onChange={(e) => setEmailInput(e.target.value)}
                     />
@@ -445,19 +505,19 @@ export function Modals({
                       placeholder="Kata sandi"
                       value={passwordInput}
                       onChange={(e) => setPasswordInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAuthSubmit();
+                        }
+                      }}
                     />
                     <div className="acts">
                       <button
                         type="button"
                         className="add"
                         disabled={busy}
-                        onClick={() => {
-                          if (isRegisterMode) {
-                            void onRegister(nameInput.trim(), emailInput.trim(), passwordInput);
-                          } else {
-                            void onLogin(emailInput.trim(), passwordInput);
-                          }
-                        }}
+                        onClick={handleAuthSubmit}
                       >
                         {isRegisterMode ? 'Daftar' : 'Masuk'}
                       </button>
@@ -498,35 +558,97 @@ export function Modals({
 
             {tab === 'ingest' && (
               <>
-                <input
-                  placeholder="X-API-Key untuk ingest.php"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                />
+                <div className="linkrow" style={{marginTop: '10px'}}>
+                  <input
+                    placeholder="Nama aplikasi eksternal (mis: Toko Saya)"
+                    value={newKeyName}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !token}
+                    onClick={() => {
+                      const label = newKeyName.trim();
+                      if (!label) {
+                        onToast('Isi nama aplikasi terlebih dahulu');
+                        return;
+                      }
+                      void onCreateApiKey(label).then(() => setNewKeyName(''));
+                    }}
+                  >
+                    Buat Key
+                  </button>
+                </div>
+
                 <div className="acts">
                   <button
                     type="button"
                     disabled={busy || !token}
                     onClick={() => void onRefreshSettings()}
                   >
-                    Muat API Key
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || !token}
-                    onClick={() => void onSaveApiKey(apiKeyInput.trim(), false)}
-                  >
-                    Simpan Settings
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || !token}
-                    onClick={() => void onSaveApiKey(apiKeyInput.trim(), true)}
-                  >
-                    Regenerasi Key
+                    Muat Daftar Key
                   </button>
                 </div>
 
+                {apiKeys.length > 0 && (
+                  <div className="atts">
+                    {apiKeys.map((rec) => {
+                      const displayVal = rec.key || rec.prefix || `ID #${rec.id}`;
+                      return (
+                        <div className="att" key={String(rec.id)}>
+                          <span className="ai">{rec.is_active ? '🔑' : '⏸️'}</span>
+                          <span>
+                            <b>{rec.name}</b>
+                            <small>
+                              {displayVal} · {rec.is_active ? 'Aktif' : 'Nonaktif'}
+                            </small>
+                          </span>
+                          {rec.key && (
+                            <button
+                              type="button"
+                              title="Gunakan & salin key"
+                              aria-label="Salin API key"
+                              onClick={() => {
+                                setApiKeyInput(rec.key!);
+                                onSelectActiveApiKey(rec.key!);
+                                onCopy(rec.key!, 'API Key disalin');
+                              }}
+                            >
+                              ⧉
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            title={rec.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                            aria-label="Toggle status key"
+                            disabled={busy || !token}
+                            onClick={() => void onToggleApiKey(rec.id, !rec.is_active)}
+                          >
+                            {rec.is_active ? '●' : '○'}
+                          </button>
+                          <button
+                            type="button"
+                            title="Hapus key"
+                            aria-label="Hapus key"
+                            disabled={busy || !token}
+                            onClick={() => void onDeleteApiKey(rec.id)}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <input
+                  placeholder="X-API-Key untuk ingest.php"
+                  value={apiKeyInput}
+                  onChange={(e) => {
+                    setApiKeyInput(e.target.value);
+                    onSelectActiveApiKey(e.target.value.trim());
+                  }}
+                />
                 <input
                   placeholder="Nama Aplikasi"
                   value={ingestApp}
@@ -543,11 +665,12 @@ export function Modals({
                   onChange={(e) => setIngestCode(e.target.value)}
                 />
                 <textarea
-                  rows={3}
+                  rows={2}
                   placeholder="Isi pesan ingest"
                   value={ingestBody}
                   onChange={(e) => setIngestBody(e.target.value)}
                 />
+
                 <div className="acts">
                   <button
                     type="button"
@@ -555,7 +678,7 @@ export function Modals({
                     disabled={busy}
                     onClick={() =>
                       void onTestIngest(apiKeyInput.trim(), {
-                        app: ingestApp.trim() || 'Web Baru',
+                        app: ingestApp.trim() || 'Toko Saya',
                         title: ingestTitle.trim() || 'Kode OTP baru',
                         body: ingestBody,
                         code: ingestCode.trim() || '482913',
@@ -564,9 +687,28 @@ export function Modals({
                   >
                     Uji Ingest (X-API-Key)
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => onCopy(exampleIngestPayload, 'Contoh payload ingest disalin')}
+                  >
+                    Salin Contoh
+                  </button>
                   <button type="button" onClick={onClose}>
                     Tutup
                   </button>
+                </div>
+
+                <div
+                  className="body"
+                  style={{
+                    background: 'var(--rail)',
+                    borderRadius: '18px',
+                    padding: '12px',
+                    fontSize: '12px',
+                    overflowX: 'auto',
+                  }}
+                >
+                  {exampleIngestPayload}
                 </div>
               </>
             )}

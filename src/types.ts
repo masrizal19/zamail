@@ -2,6 +2,8 @@ export type MailCategory = 'otp' | 'upd' | 'fin' | 'sent';
 
 export type BoardCategory = 'otp' | 'upd' | 'fin';
 
+export type MailFolder = 'inbox' | 'sent' | 'trash' | 'archive';
+
 export type ViewKey =
   | 'inbox'
   | 'otp'
@@ -13,6 +15,7 @@ export type ViewKey =
   | 'trash';
 
 export interface AttachmentFileMeta {
+  id?: number | string;
   k: string;
   name: string;
   type: string;
@@ -20,6 +23,7 @@ export interface AttachmentFileMeta {
 }
 
 export interface DraftAttachmentFile {
+  id?: number | string;
   k?: string;
   name: string;
   type: string;
@@ -43,6 +47,9 @@ export interface MailItem {
   del?: boolean;
   spam?: boolean;
   like?: boolean;
+  folder?: MailFolder;
+  recipient?: string;
+  delivered_internal?: boolean;
   files?: AttachmentFileMeta[];
   links?: string[];
 }
@@ -51,6 +58,15 @@ export interface AuthUser {
   id?: number | string;
   name?: string;
   email?: string;
+}
+
+export interface ApiKeyRecord {
+  id: number | string;
+  name: string;
+  key?: string;
+  prefix?: string;
+  is_active: boolean;
+  created_at?: string;
 }
 
 export type ModalState =
@@ -62,6 +78,12 @@ export type ModalState =
       body: string;
       files?: AttachmentFileMeta[];
       links?: string[];
+    }
+  | {
+      type: 'edit';
+      id: number;
+      subject: string;
+      body: string;
     }
   | { type: 'move'; id: number }
   | { type: 'aria' }
