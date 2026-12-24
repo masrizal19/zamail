@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="z-top" x1="80" y1="129" x2="432" y2="129" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10c783" />
+      <stop offset="52%" stop-color="#0ea5e9" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+    <linearGradient id="z-bottom" x1="80" y1="383" x2="432" y2="383" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#facc15" />
+      <stop offset="54%" stop-color="#f97316" />
+      <stop offset="100%" stop-color="#ea580c" />
+    </linearGradient>
+    <linearGradient id="z-diag" x1="391" y1="129" x2="121" y2="383" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563eb" />
+      <stop offset="30%" stop-color="#06b6d4" />
+      <stop offset="58%" stop-color="#22c55e" />
+      <stop offset="88%" stop-color="#eab308" />
+      <stop offset="100%" stop-color="#facc15" />
+    </linearGradient>
+    <linearGradient id="z-shadow-top" x1="322" y1="168" x2="225" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f1115" stop-opacity="0.30" />
+      <stop offset="65%" stop-color="#0f1115" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#0f1115" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="z-shadow-bot" x1="192" y1="344" x2="290" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f1115" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#0f1115" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#0f1115" stop-opacity="0" />
+    </linearGradient>
+    <clipPath id="clip-top">
+      <rect x="80" y="88" width="352" height="82" rx="41" />
+    </clipPath>
+    <clipPath id="clip-bot">
+      <rect x="80" y="342" width="352" height="82" rx="41" />
+    </clipPath>
+  </defs>
+
+  <!-- Top horizontal ribbon (green -> blue) -->
+  <rect x="80" y="88" width="352" height="82" rx="41" fill="url(#z-top)" />
+  <rect x="80" y="88" width="352" height="82" fill="url(#z-shadow-top)" clip-path="url(#clip-top)" />
+
+  <!-- Bottom horizontal ribbon (yellow -> orange) -->
+  <rect x="80" y="342" width="352" height="82" rx="41" fill="url(#z-bottom)" />
+  <rect x="80" y="342" width="352" height="82" fill="url(#z-shadow-bot)" clip-path="url(#clip-bot)" />
+
+  <!-- Diagonal folded ribbon (blue -> cyan -> green -> yellow) -->
+  <line
+    x1="391"
+    y1="129"
+    x2="121"
+    y2="383"
+    stroke="url(#z-diag)"
+    stroke-width="82"
+    stroke-linecap="round"
+  />
+</svg>

@@ -6,19 +6,14 @@ export function PathIcon({d, className}: {d: string; className?: string}) {
   );
 }
 
-export function ZamailLogoMark() {
+export function ZamailLogoMark({className}: {className?: string}) {
   return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <defs>
-        <linearGradient id="g" x2="1" y2="1">
-          <stop stopColor="#c48cff" />
-          <stop offset="1" stopColor="#6d1fe8" />
-        </linearGradient>
-      </defs>
-      <path
-        fill="#0d0912"
-        d="M12 0c1 7 5 11 12 12-7 1-11 5-12 12-1-7-5-11-12-12C7 11 11 7 12 0z"
-      />
-    </svg>
+    <img
+      src="/favicon.svg?v=2"
+      alt=""
+      aria-hidden="true"
+      className={className}
+      style={{objectFit: 'contain', display: 'block'}}
+    />
   );
 }
