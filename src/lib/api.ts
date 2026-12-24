@@ -57,6 +57,7 @@ interface RequestOptions {
   body?: unknown;
   formData?: FormData;
   timeoutMs?: number;
+  cache?: RequestCache;
 }
 
 const AUTH_TIMEOUT_MS = 12000;
@@ -103,6 +104,7 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
         ? JSON.stringify(options.body)
         : undefined,
       signal: controller?.signal,
+      cache: options.cache,
     });
     text = await response.text();
   } catch (err) {
@@ -458,6 +460,7 @@ export async function verifySession(token: string): Promise<AuthUser | null> {
     method: 'GET',
     token,
     timeoutMs: AUTH_TIMEOUT_MS,
+    cache: 'no-store',
   });
   const dataObj = (res.data && typeof res.data === 'object' && !Array.isArray(res.data)
     ? res.data
@@ -811,25 +814,10 @@ function resolveAvatarUrl(raw: unknown): string | undefined {
   return trimmed;
 }
 
-function normalizeRemoteProfile(res: Record<string, unknown>): Partial<ProfileSettings> | null {
-  const dataObj =
-    res.data && typeof res.data === 'object' && !Array.isArray(res.data)
-      ? (res.data as Record<string, unknown>)
-      : res;
-  const raw =
-    dataObj.profile && typeof dataObj.profile === 'object' && !Array.isArray(dataObj.profile)
-      ? (dataObj.profile as Record<string, unknown>)
-      : dataObj.settings && typeof dataObj.settings === 'object' && !Array.isArray(dataObj.settings)
-      ? (dataObj.settings as Record<string, unknown>)
-      : res.profile && typeof res.profile === 'object' && !Array.isArray(res.profile)
-      ? (res.profile as Record<string, unknown>)
-      : res.settings && typeof res.settings === 'object' && !Array.isArray(res.settings)
-      ? (res.settings as Record<string, unknown>)
-      : dataObj.user && typeof dataObj.user === 'object' && !Array.isArray(dataObj.user)
-      ? (dataObj.user as Record<string, unknown>)
-      : dataObj;
-
-  const out: Partial<ProfileSettings> = {};
+function extractProfileFieldsFromObj(
+  raw: Record<string, unknown>,
+  out: Partial<ProfileSettings>
+): void {
   const namaRaw = raw.display_name ?? raw.nama ?? raw.name;
   if (typeof namaRaw === 'string' && namaRaw.trim()) {
     out.nama = namaRaw.trim();
@@ -865,8 +853,80 @@ function normalizeRemoteProfile(res: Record<string, unknown>): Partial<ProfileSe
   if (raw.reduce_motion !== undefined || raw.calm !== undefined) {
     out.calm = toBool(raw.reduce_motion ?? raw.calm, false);
   }
+}
+
+function asObj(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function normalizeRemoteProfile(res: Record<string, unknown>): Partial<ProfileSettings> | null {
+  const dataObj = asObj(res.data) ?? res;
+  const out: Partial<ProfileSettings> = {};
+
+  // Layer low-to-high priority: root -> data -> user -> settings -> profile
+  const userObj = asObj(dataObj.user) ?? asObj(res.user);
+  const settingsObj = asObj(dataObj.settings) ?? asObj(res.settings);
+  const profileObj = asObj(dataObj.profile) ?? asObj(res.profile);
+
+  if (res !== dataObj) extractProfileFieldsFromObj(res, out);
+  extractProfileFieldsFromObj(dataObj, out);
+  if (userObj) extractProfileFieldsFromObj(userObj, out);
+  if (settingsObj) extractProfileFieldsFromObj(settingsObj, out);
+  if (profileObj) extractProfileFieldsFromObj(profileObj, out);
 
   return Object.keys(out).length > 0 ? out : null;
+}
+
+export interface SyncSnapshot {
+  user: AuthUser | null;
+  profile: Partial<ProfileSettings> | null;
+}
+
+export async function fetchSyncSnapshot(token: string): Promise<SyncSnapshot> {
+  try {
+    const res = await requestJson<Record<string, unknown>>('/sync.php', {
+      method: 'GET',
+      token,
+      timeoutMs: AUTH_TIMEOUT_MS,
+      cache: 'no-store',
+    });
+    const dataObj = asObj(res.data) ?? res;
+    const rawUser =
+      asObj(dataObj.user) ??
+      asObj(res.user) ??
+      asObj(dataObj.current_user) ??
+      asObj(res.current_user) ??
+      asObj(dataObj.profile) ??
+      asObj(res.profile);
+    const user =
+      rawUser && (rawUser.id !== undefined || rawUser.email || rawUser.display_name || rawUser.name)
+        ? normalizeAuthUser(rawUser)
+        : null;
+    const profile = normalizeRemoteProfile(res);
+    return {user, profile};
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      throw err;
+    }
+    // Fallback to auth.php?action=me + settings.php
+    const [user, profile] = await Promise.all([
+      verifySession(token).catch((meErr) => {
+        if (meErr instanceof ApiError && (meErr.status === 401 || meErr.status === 403)) {
+          throw meErr;
+        }
+        return null;
+      }),
+      fetchProfileSettings(token).catch((setErr) => {
+        if (setErr instanceof ApiError && (setErr.status === 401 || setErr.status === 403)) {
+          throw setErr;
+        }
+        return null;
+      }),
+    ]);
+    return {user, profile};
+  }
 }
 
 export async function fetchProfileSettings(
@@ -876,6 +936,7 @@ export async function fetchProfileSettings(
     method: 'GET',
     token,
     timeoutMs: AUTH_TIMEOUT_MS,
+    cache: 'no-store',
   });
   return normalizeRemoteProfile(res);
 }
@@ -919,6 +980,7 @@ export async function saveProfileSettings(
       method: 'PATCH',
       token,
       timeoutMs: AUTH_TIMEOUT_MS,
+      cache: 'no-store',
       body,
     });
     return normalizeRemoteProfile(res);
@@ -928,6 +990,7 @@ export async function saveProfileSettings(
         method: 'POST',
         token,
         timeoutMs: AUTH_TIMEOUT_MS,
+        cache: 'no-store',
         body,
       });
       return normalizeRemoteProfile(res);
@@ -951,6 +1014,7 @@ export async function uploadProfileAvatar(
         method: 'POST',
         token,
         timeoutMs: AUTH_TIMEOUT_MS,
+        cache: 'no-store',
         formData: fd,
       });
       return normalizeRemoteProfile(res);

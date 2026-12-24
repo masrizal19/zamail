@@ -35,8 +35,8 @@ import {
   deleteItemPermanently,
   fetchApiKeys,
   fetchItems,
-  fetchProfileSettings,
   fetchPublicProfile,
+  fetchSyncSnapshot,
   ItemPatchPayload,
   loginUser,
   logoutUser,
@@ -121,6 +121,7 @@ export default function App() {
   const freshTimerRef = useRef<number | null>(null);
   const sessionEpochRef = useRef(0);
   const activeUserIdRef = useRef<string | number | null>(loadAuthUser()?.id ?? null);
+  const profileSyncInFlightRef = useRef(false);
 
   const showToast = useCallback((message: string) => {
     setToastMsg(message);
@@ -179,21 +180,42 @@ export default function App() {
   }, [settingsOpen, goodbyeOpen]);
 
   const mergeRemoteProfile = useCallback(
-    (remote: Partial<ProfileSettings> | null, expectedEpoch?: number) => {
-      if (!remote) return;
+    (
+      remote: Partial<ProfileSettings> | null,
+      expectedEpoch?: number,
+      remoteUser?: AuthUser | null
+    ) => {
       if (expectedEpoch !== undefined && expectedEpoch !== sessionEpochRef.current) {
         return;
       }
-      const userId = activeUserIdRef.current;
+      if (!remote && !remoteUser) return;
+      const userId = remoteUser?.id ?? activeUserIdRef.current;
+      if (remoteUser) {
+        activeUserIdRef.current = remoteUser.id ?? activeUserIdRef.current;
+        setUser(remoteUser);
+        saveAuthUser(remoteUser);
+      }
+      const userBase = remoteUser ? buildProfileFromUser(remoteUser) : null;
       setProfile((prev) => {
+        // Server values always override local cache
         const merged: ProfileSettings = {
-          nama: remote.nama ?? prev.nama,
-          user: remote.user ?? prev.user,
-          foto: remote.foto !== undefined ? remote.foto : prev.foto,
-          privat: remote.privat ?? prev.privat,
-          hideotp: remote.hideotp ?? prev.hideotp,
-          notif: remote.notif ?? prev.notif,
-          calm: remote.calm ?? prev.calm,
+          nama: remote?.nama ?? userBase?.nama ?? prev.nama,
+          user: remote?.user ?? userBase?.user ?? prev.user,
+          foto:
+            remote?.foto !== undefined
+              ? remote.foto
+              : remoteUser?.avatar_url !== undefined
+              ? remoteUser.avatar_url
+              : prev.foto,
+          privat:
+            remote?.privat !== undefined
+              ? remote.privat
+              : remoteUser?.is_private !== undefined
+              ? Boolean(remoteUser.is_private)
+              : prev.privat,
+          hideotp: remote?.hideotp ?? prev.hideotp,
+          notif: remote?.notif ?? prev.notif,
+          calm: remote?.calm ?? prev.calm,
         };
         if (userId !== undefined && userId !== null && String(userId).trim() !== '') {
           saveProfile(merged, userId);
@@ -210,23 +232,34 @@ export default function App() {
       const userId = activeUserIdRef.current ?? user?.id ?? null;
       setProfile(next);
       const ok = saveProfile(next, userId);
-      if (toastMessage) showToast(toastMessage);
       if (syncServer && token) {
-        void saveProfileSettings(token, {
-          nama: next.nama,
-          user: next.user,
-          foto: next.foto !== profile.foto ? next.foto : undefined,
-          privat: next.privat,
-          hideotp: next.hideotp,
-          notif: next.notif,
-          calm: next.calm,
-        })
-          .then((remote) => {
-            mergeRemoteProfile(remote, epoch);
-          })
-          .catch(() => {
-            // Keep local preference if server sync fails temporarily
-          });
+        void (async () => {
+          try {
+            const serverProfile = await saveProfileSettings(token, {
+              nama: next.nama,
+              user: next.user,
+              foto: next.foto !== profile.foto ? next.foto : undefined,
+              privat: next.privat,
+              hideotp: next.hideotp,
+              notif: next.notif,
+              calm: next.calm,
+            });
+            if (epoch !== sessionEpochRef.current) return;
+            if (serverProfile) {
+              mergeRemoteProfile(serverProfile, epoch);
+            }
+            if (toastMessage) showToast(toastMessage);
+          } catch (err) {
+            if (epoch !== sessionEpochRef.current) return;
+            const msg =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Gagal menyimpan perubahan ke server.';
+            showToast(msg);
+          }
+        })();
+      } else if (toastMessage) {
+        showToast(toastMessage);
       }
       return ok;
     },
@@ -237,15 +270,19 @@ export default function App() {
     (blob: Blob | null, dataUrl: string) => {
       if (!token) return;
       const epoch = sessionEpochRef.current;
-      void uploadProfileAvatar(token, blob, dataUrl)
-        .then((remote) => {
-          mergeRemoteProfile(remote, epoch);
-        })
-        .catch(() => {
+      void (async () => {
+        try {
+          const serverProfile = await uploadProfileAvatar(token, blob, dataUrl);
+          if (epoch !== sessionEpochRef.current) return;
+          if (serverProfile) {
+            mergeRemoteProfile(serverProfile, epoch);
+          }
+        } catch {
           if (epoch === sessionEpochRef.current) {
             showToast('Foto tersimpan lokal, gagal sinkron ke server');
           }
-        });
+        }
+      })();
     },
     [mergeRemoteProfile, showToast, token]
   );
@@ -253,6 +290,43 @@ export default function App() {
   const handleLookupProfile = useCallback(
     (target: string) => fetchPublicProfile(token, target),
     [token]
+  );
+
+  const handleApiFailure = useCallback(
+    (err: unknown, fallbackMessage: string) => {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        const msg = err.message || 'Token tidak valid atau sesi kedaluwarsa.';
+        clearLocalSession(true);
+        setApiError(msg);
+        showToast(msg);
+        return;
+      }
+      const msg = err instanceof Error && err.message ? err.message : fallbackMessage;
+      setApiError(msg);
+      showToast(msg);
+    },
+    [clearLocalSession, showToast]
+  );
+
+  const refreshProfileSync = useCallback(
+    async (activeToken: string) => {
+      if (!activeToken || profileSyncInFlightRef.current) return;
+      const epoch = sessionEpochRef.current;
+      profileSyncInFlightRef.current = true;
+      try {
+        const snapshot = await fetchSyncSnapshot(activeToken);
+        if (epoch !== sessionEpochRef.current) return;
+        mergeRemoteProfile(snapshot.profile, epoch, snapshot.user);
+      } catch (err) {
+        if (epoch !== sessionEpochRef.current) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          handleApiFailure(err, 'Token tidak valid atau sesi kedaluwarsa.');
+        }
+      } finally {
+        profileSyncInFlightRef.current = false;
+      }
+    },
+    [handleApiFailure, mergeRemoteProfile]
   );
 
   const handleOpenProfileMenu = useCallback(
@@ -282,13 +356,10 @@ export default function App() {
       setSettingsTab(tab);
       setSettingsOpen(true);
       if (token) {
-        const epoch = sessionEpochRef.current;
-        void fetchProfileSettings(token)
-          .then((remote) => mergeRemoteProfile(remote, epoch))
-          .catch(() => undefined);
+        void refreshProfileSync(token);
       }
     },
-    [mergeRemoteProfile, token]
+    [refreshProfileSync, token]
   );
 
   const handleCloseSettings = useCallback(() => {
@@ -309,22 +380,6 @@ export default function App() {
     showToast('Silakan masuk kembali');
   }, [showToast]);
 
-  const handleApiFailure = useCallback(
-    (err: unknown, fallbackMessage: string) => {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        const msg = err.message || 'Token tidak valid atau sesi kedaluwarsa.';
-        clearLocalSession(true);
-        setApiError(msg);
-        showToast(msg);
-        return;
-      }
-      const msg = err instanceof Error && err.message ? err.message : fallbackMessage;
-      setApiError(msg);
-      showToast(msg);
-    },
-    [clearLocalSession, showToast]
-  );
-
   const syncFromServer = useCallback(
     async (activeToken: string) => {
       if (!activeToken) {
@@ -337,28 +392,18 @@ export default function App() {
       setLoading(true);
       setApiError('');
       try {
-        const [sessionUser, items] = await Promise.all([
-          verifySession(activeToken).catch((err) => {
-            if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-              throw err;
-            }
-            return null;
-          }),
+        const [snapshot, items] = await Promise.all([
+          fetchSyncSnapshot(activeToken),
           fetchItems(activeToken),
         ]);
         if (epoch !== sessionEpochRef.current) return [];
-        if (sessionUser) {
-          activeUserIdRef.current = sessionUser.id ?? activeUserIdRef.current;
-          setUser(sessionUser);
-          saveAuthUser(sessionUser);
-          setProfile(loadProfile(sessionUser));
+        // Server sync.php (or fallback auth.php?action=me + settings.php) overrides localStorage
+        if (snapshot.user || snapshot.profile) {
+          mergeRemoteProfile(snapshot.profile, epoch, snapshot.user);
         }
         setMail(items);
         try {
-          const [settings, remoteProfile] = await Promise.all([
-            fetchApiKeys(activeToken).catch(() => null),
-            fetchProfileSettings(activeToken).catch(() => null),
-          ]);
+          const settings = await fetchApiKeys(activeToken).catch(() => null);
           if (epoch !== sessionEpochRef.current) return items;
           if (settings) {
             setApiKeys(settings.keys);
@@ -367,9 +412,6 @@ export default function App() {
               setActiveApiKey(firstFullKey);
               saveApiKey(firstFullKey);
             }
-          }
-          if (remoteProfile) {
-            mergeRemoteProfile(remoteProfile, epoch);
           }
         } catch {
           // settings.php optional if user has no keys/settings yet
@@ -387,6 +429,62 @@ export default function App() {
     },
     [handleApiFailure, mergeRemoteProfile]
   );
+
+  // Refresh profile & settings when switching to Pengaturan -> Profil tab
+  useEffect(() => {
+    if (token && settingsOpen && settingsTab === 'profil') {
+      void refreshProfileSync(token);
+    }
+  }, [token, settingsOpen, settingsTab, refreshProfileSync]);
+
+  // Cross-device sync on tab visibilitychange / focus and lightweight 20s polling while visible
+  useEffect(() => {
+    if (!token) return;
+    let intervalId: number | null = null;
+
+    const stopPolling = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const startPolling = () => {
+      stopPolling();
+      if (document.visibilityState === 'visible') {
+        intervalId = window.setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void refreshProfileSync(token);
+          }
+        }, 20000);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshProfileSync(token);
+        startPolling();
+      } else {
+        stopPolling();
+      }
+    };
+
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshProfileSync(token);
+        startPolling();
+      }
+    };
+
+    startPolling();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [token, refreshProfileSync]);
 
   useEffect(() => {
     if (token) {
