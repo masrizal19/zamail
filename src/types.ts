@@ -78,6 +78,7 @@ export interface ProfileSettings {
 }
 
 export interface PublicUserProfile {
+  id?: number | string;
   display_name: string;
   username?: string;
   email?: string;

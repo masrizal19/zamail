@@ -58,6 +58,7 @@ interface RequestOptions {
   formData?: FormData;
   timeoutMs?: number;
   cache?: RequestCache;
+  signal?: AbortSignal;
 }
 
 const AUTH_TIMEOUT_MS = 12000;
@@ -92,6 +93,15 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
       ? window.setTimeout(() => controller.abort(), options.timeoutMs)
       : null;
 
+  const onExternalAbort = () => controller?.abort();
+  if (controller && options.signal) {
+    if (options.signal.aborted) {
+      controller.abort();
+    } else {
+      options.signal.addEventListener('abort', onExternalAbort, {once: true});
+    }
+  }
+
   let response: Response;
   let text = '';
   try {
@@ -103,12 +113,15 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
         : options.body !== undefined
         ? JSON.stringify(options.body)
         : undefined,
-      signal: controller?.signal,
+      signal: controller ? controller.signal : options.signal,
       cache: options.cache,
     });
     text = await response.text();
   } catch (err) {
     if (isAbortError(err)) {
+      if (options.signal?.aborted) {
+        throw err;
+      }
       const secs = Math.round((options.timeoutMs ?? AUTH_TIMEOUT_MS) / 1000);
       throw new ApiError(
         408,
@@ -122,6 +135,9 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
   } finally {
     if (timeoutId !== null) {
       window.clearTimeout(timeoutId);
+    }
+    if (controller && options.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
     }
   }
 
@@ -1224,6 +1240,7 @@ export async function fetchPublicProfile(
 
   if (isPrivate) {
     return {
+      id: rawId !== undefined && rawId !== null ? (rawId as number | string) : undefined,
       display_name: displayName,
       avatar_url: avatarUrl || undefined,
       is_private: true,
@@ -1236,6 +1253,7 @@ export async function fetchPublicProfile(
   const joinedRaw = raw.created_at ?? raw.joined_at;
 
   return {
+    id: rawId !== undefined && rawId !== null ? (rawId as number | string) : undefined,
     display_name: displayName,
     username:
       typeof usernameRaw === 'string' && usernameRaw.trim()
@@ -1247,6 +1265,116 @@ export async function fetchPublicProfile(
     bio: typeof bioRaw === 'string' && bioRaw.trim() ? bioRaw.trim() : undefined,
     joined_at: typeof joinedRaw === 'string' && joinedRaw.trim() ? joinedRaw.trim() : undefined,
   };
+}
+
+function normalizeSearchProfileEntry(raw: Record<string, unknown>): PublicUserProfile | null {
+  const isPrivate = toBool(raw.is_private ?? raw.privat, false);
+  const rawId = raw.id ?? raw.user_id;
+  const id =
+    rawId !== undefined && rawId !== null && String(rawId).trim() !== ''
+      ? (rawId as number | string)
+      : undefined;
+
+  const usernameRaw = raw.username ?? raw.user ?? raw.handle;
+  const username =
+    typeof usernameRaw === 'string' && usernameRaw.trim()
+      ? usernameRaw.trim().replace(/^@/, '').toLowerCase()
+      : undefined;
+
+  const emailRaw = raw.email;
+  const email =
+    typeof emailRaw === 'string' && emailRaw.trim()
+      ? emailRaw.trim().toLowerCase()
+      : undefined;
+
+  const displayNameRaw = raw.display_name ?? raw.nama ?? raw.name;
+  const displayName =
+    typeof displayNameRaw === 'string' && displayNameRaw.trim()
+      ? displayNameRaw.trim()
+      : isPrivate
+      ? 'Pengguna Privat'
+      : username || email || 'Akun ZAMAIL';
+
+  const hasAvatarFlag =
+    raw.has_avatar !== undefined ? toBool(raw.has_avatar, false) : undefined;
+  const avatarUpdatedAt =
+    typeof raw.avatar_updated_at === 'string' || typeof raw.avatar_updated_at === 'number'
+      ? raw.avatar_updated_at
+      : typeof raw.updated_at === 'string' || typeof raw.updated_at === 'number'
+      ? raw.updated_at
+      : undefined;
+  let avatarUrl = resolveAvatarUrl(
+    raw.avatar_url ?? raw.avatar ?? raw.foto ?? raw.photo_url
+  );
+  if (
+    !avatarUrl &&
+    hasAvatarFlag !== false &&
+    id !== undefined &&
+    (hasAvatarFlag === true || raw.avatar_updated_at !== undefined)
+  ) {
+    avatarUrl = buildAvatarUrl(id, avatarUpdatedAt);
+  }
+
+  return {
+    id,
+    display_name: displayName,
+    username,
+    email,
+    avatar_url: avatarUrl || undefined,
+    is_private: isPrivate,
+  };
+}
+
+export async function searchProfiles(
+  token: string,
+  query: string,
+  limit = 8,
+  signal?: AbortSignal
+): Promise<PublicUserProfile[]> {
+  const trimmed = query.trim();
+  if (!trimmed || !token) return [];
+
+  const params = new URLSearchParams();
+  params.set('q', trimmed);
+  params.set('limit', String(limit));
+
+  const res = await requestJson<Record<string, unknown>>(
+    `/profile.php?${params.toString()}`,
+    {
+      method: 'GET',
+      token,
+      timeoutMs: 8000,
+      cache: 'no-store',
+      signal,
+    }
+  );
+
+  const dataObj = asObj(res.data);
+  const candidates = [
+    res.profiles,
+    res.results,
+    res.users,
+    res.items,
+    res.data,
+    dataObj?.profiles,
+    dataObj?.results,
+    dataObj?.users,
+    dataObj?.items,
+  ];
+  const rawList = candidates.find((c): c is unknown[] => Array.isArray(c));
+
+  let records: Record<string, unknown>[] = [];
+  if (rawList) {
+    records = rawList.filter((item): item is Record<string, unknown> => asObj(item) !== null);
+  } else {
+    const single = asObj(dataObj?.profile) ?? asObj(res.profile) ?? asObj(dataObj?.user) ?? asObj(res.user);
+    if (single) records = [single];
+  }
+
+  return records
+    .map(normalizeSearchProfileEntry)
+    .filter((entry): entry is PublicUserProfile => entry !== null)
+    .slice(0, limit);
 }
 
 

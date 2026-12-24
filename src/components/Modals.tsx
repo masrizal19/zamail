@@ -1,6 +1,6 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {CATEGORY_META, formatRupiah} from '../data';
-import {API_BASE_URL, isZamailEmail} from '../lib/api';
+import {CATEGORY_META, formatRupiah, getAvatarInitial} from '../data';
+import {API_BASE_URL, isZamailEmail, searchProfiles} from '../lib/api';
 import {
   fileKind,
   formatBytes,
@@ -14,6 +14,7 @@ import {
   DraftAttachmentFile,
   MailItem,
   ModalState,
+  PublicUserProfile,
 } from '../types';
 
 const FILE_PICKERS: Array<{label: string; accept: string}> = [
@@ -98,7 +99,18 @@ export function Modals({
   const [draftLinks, setDraftLinks] = useState<string[]>([]);
   const [linkInput, setLinkInput] = useState('');
   const [isDragging, setIsDragging] = useState(false);
+  const [suggestions, setSuggestions] = useState<PublicUserProfile[]>([]);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1);
+  const [suppressSuggest, setSuppressSuggest] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const toWrapRef = useRef<HTMLDivElement>(null);
+  const toInputRef = useRef<HTMLInputElement>(null);
+  const subjectInputRef = useRef<HTMLInputElement>(null);
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  const suggestSeqRef = useRef(0);
+  const userRef = useRef<AuthUser | null>(user);
+  userRef.current = user;
 
   const [editSubject, setEditSubject] = useState('');
   const [editBody, setEditBody] = useState('');
@@ -126,6 +138,11 @@ export function Modals({
       setDraftLinks(modal.links ? [...modal.links] : []);
       setLinkInput('');
       setIsDragging(false);
+      setSuggestions([]);
+      setSuggestOpen(false);
+      setActiveSuggestIdx(-1);
+      setSuppressSuggest(Boolean(modal.to.trim()));
+      suggestAbortRef.current?.abort();
     } else if (modal.type === 'edit') {
       setEditSubject(modal.subject);
       setEditBody(modal.body);
@@ -136,6 +153,124 @@ export function Modals({
       setPasswordInput('');
     }
   }, [modal, token, activeApiKey]);
+
+  const isOwnSuggestion = (item: PublicUserProfile): boolean => {
+    if (!user) return false;
+    if (
+      item.id !== undefined &&
+      user.id !== undefined &&
+      String(item.id).trim() !== '' &&
+      String(item.id).trim() === String(user.id).trim()
+    ) {
+      return true;
+    }
+    if (item.email && user.email && item.email.toLowerCase() === user.email.toLowerCase()) {
+      return true;
+    }
+    return false;
+  };
+
+  const isSuggestionSelectable = (item: PublicUserProfile): boolean => {
+    const own = isOwnSuggestion(item);
+    if (item.is_private && !own) return false;
+    return Boolean(item.email && item.email.trim());
+  };
+
+  useEffect(() => {
+    if (modal.type !== 'compose') {
+      suggestAbortRef.current?.abort();
+      setSuggestions([]);
+      setSuggestOpen(false);
+      setActiveSuggestIdx(-1);
+      return;
+    }
+    if (suppressSuggest) {
+      return;
+    }
+    const q = to.trim();
+    if (!q || !token) {
+      suggestAbortRef.current?.abort();
+      setSuggestions([]);
+      setSuggestOpen(false);
+      setActiveSuggestIdx(-1);
+      return;
+    }
+
+    const seq = ++suggestSeqRef.current;
+    const timerId = window.setTimeout(() => {
+      suggestAbortRef.current?.abort();
+      const controller = new AbortController();
+      suggestAbortRef.current = controller;
+
+      void searchProfiles(token, q, 8, controller.signal)
+        .then((list) => {
+          if (seq !== suggestSeqRef.current || controller.signal.aborted) return;
+          setSuggestions(list);
+          setSuggestOpen(list.length > 0);
+          const curUser = userRef.current;
+          const firstIdx = list.findIndex((item) => {
+            const own =
+              curUser &&
+              ((item.id !== undefined &&
+                curUser.id !== undefined &&
+                String(item.id).trim() !== '' &&
+                String(item.id).trim() === String(curUser.id).trim()) ||
+                Boolean(
+                  item.email &&
+                    curUser.email &&
+                    item.email.toLowerCase() === curUser.email.toLowerCase()
+                ));
+            return !(item.is_private && !own) && Boolean(item.email && item.email.trim());
+          });
+          setActiveSuggestIdx(firstIdx);
+        })
+        .catch(() => {
+          if (seq !== suggestSeqRef.current || controller.signal.aborted) return;
+          setSuggestions([]);
+          setSuggestOpen(false);
+          setActiveSuggestIdx(-1);
+        });
+    }, 180);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [modal.type, to, token, suppressSuggest]);
+
+  useEffect(() => {
+    if (!suggestOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (target && toWrapRef.current?.contains(target)) return;
+      setSuggestOpen(false);
+      setActiveSuggestIdx(-1);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [suggestOpen]);
+
+  const selectSuggestion = (item: PublicUserProfile) => {
+    if (!isSuggestionSelectable(item) || !item.email) return;
+    suggestAbortRef.current?.abort();
+    setSuppressSuggest(true);
+    setTo(item.email);
+    setSuggestions([]);
+    setSuggestOpen(false);
+    setActiveSuggestIdx(-1);
+    window.requestAnimationFrame(() => {
+      subjectInputRef.current?.focus();
+    });
+  };
+
+  const moveActiveSuggestion = (dir: 1 | -1) => {
+    const selectable = suggestions
+      .map((item, idx) => (isSuggestionSelectable(item) ? idx : -1))
+      .filter((idx) => idx !== -1);
+    if (selectable.length === 0) return;
+    const pos = selectable.indexOf(activeSuggestIdx);
+    const nextPos = pos === -1 ? (dir === 1 ? 0 : selectable.length - 1) : (pos + dir + selectable.length) % selectable.length;
+    setActiveSuggestIdx(selectable[nextPos]);
+  };
 
   const previewUrls = useMemo(() => {
     return draftFiles.map((f) =>
@@ -184,6 +319,11 @@ export function Modals({
     const trimmedSubj = subject.trim();
     if (!trimmedTo || !trimmedSubj) {
       onToast('Isi Kepada dan Subjek');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedTo)) {
+      onToast('Masukkan email penerima yang valid');
+      toInputRef.current?.focus();
       return;
     }
     let finalLinks = [...draftLinks];
@@ -264,13 +404,131 @@ export function Modals({
         {modal.type === 'compose' && (
           <>
             <h2>Tulis email</h2>
+            <div className="to-wrap" ref={toWrapRef}>
+              <input
+                ref={toInputRef}
+                placeholder="Kepada (contoh: rizal@zamail.web.id)"
+                value={to}
+                autoComplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={suggestOpen}
+                aria-controls="to-suggest-list"
+                aria-activedescendant={
+                  suggestOpen && activeSuggestIdx >= 0
+                    ? `to-opt-${activeSuggestIdx}`
+                    : undefined
+                }
+                onChange={(e) => {
+                  setSuppressSuggest(false);
+                  setTo(e.target.value);
+                }}
+                onFocus={() => {
+                  if (!suppressSuggest && suggestions.length > 0 && to.trim()) {
+                    setSuggestOpen(true);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (suggestOpen && suggestions.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      moveActiveSuggestion(1);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      moveActiveSuggestion(-1);
+                      return;
+                    }
+                    if (e.key === 'Enter' && activeSuggestIdx >= 0) {
+                      const target = suggestions[activeSuggestIdx];
+                      if (target && isSuggestionSelectable(target)) {
+                        e.preventDefault();
+                        selectSuggestion(target);
+                        return;
+                      }
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.nativeEvent.stopImmediatePropagation();
+                      setSuggestOpen(false);
+                      setActiveSuggestIdx(-1);
+                      return;
+                    }
+                  }
+                }}
+                autoFocus
+              />
+
+              {suggestOpen && suggestions.length > 0 && (
+                <div
+                  className="to-pop"
+                  id="to-suggest-list"
+                  role="listbox"
+                  aria-label="Saran akun terdaftar"
+                >
+                  {suggestions.map((item, idx) => {
+                    const own = isOwnSuggestion(item);
+                    const restricted = item.is_private && !own;
+                    const selectable = isSuggestionSelectable(item);
+                    const isActive = selectable && idx === activeSuggestIdx;
+                    const displayTitle = restricted ? 'Pengguna Privat' : item.display_name;
+                    const avatarUrl = !restricted ? item.avatar_url : undefined;
+                    const initial = restricted ? '•' : getAvatarInitial(displayTitle);
+                    const handleText = !restricted && item.username ? `@${item.username}` : '';
+                    const emailText = !restricted && item.email ? item.email : '';
+
+                    return (
+                      <button
+                        key={`${item.id ?? item.email ?? item.username ?? idx}-${idx}`}
+                        id={`to-opt-${idx}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        aria-disabled={!selectable}
+                        disabled={!selectable}
+                        className={`to-opt ${isActive ? 'active' : ''} ${
+                          restricted ? 'priv' : ''
+                        }`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                        }}
+                        onMouseEnter={() => {
+                          if (selectable) setActiveSuggestIdx(idx);
+                        }}
+                        onClick={() => selectSuggestion(item)}
+                      >
+                        <span
+                          className="to-ava ava"
+                          aria-hidden="true"
+                          style={
+                            avatarUrl
+                              ? {backgroundImage: `url("${avatarUrl}")`}
+                              : undefined
+                          }
+                        >
+                          {avatarUrl ? '' : initial}
+                        </span>
+                        <span className="to-meta">
+                          <b>{displayTitle}</b>
+                          {restricted ? (
+                            <small>Akun privat · Tidak dapat dipilih</small>
+                          ) : (
+                            <small>
+                              {[handleText, emailText].filter(Boolean).join(' · ')}
+                            </small>
+                          )}
+                        </span>
+                        {restricted && <span className="to-badge">Privat</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             <input
-              placeholder="Kepada (contoh: rizal@zamail.web.id)"
-              value={to}
-              onChange={(e) => setTo(e.target.value)}
-              autoFocus
-            />
-            <input
+              ref={subjectInputRef}
               placeholder="Subjek"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
