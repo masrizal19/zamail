@@ -8,7 +8,10 @@ import {ProfileSystem} from './components/ProfileSystem';
 import {RightRail} from './components/RightRail';
 import {Sidebar} from './components/Sidebar';
 import {
+  buildProfileFromUser,
   CATEGORY_META,
+  clearAllAccountStorage,
+  DEFAULT_PROFILE,
   formatRupiah,
   ICON_PATHS,
   isInView,
@@ -25,6 +28,7 @@ import {
 import {
   ApiError,
   AuthResponse,
+  clearAttachmentCache,
   createApiKey,
   createShareLink,
   deleteApiKey,
@@ -115,6 +119,8 @@ export default function App() {
   const enterTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const freshTimerRef = useRef<number | null>(null);
+  const sessionEpochRef = useRef(0);
+  const activeUserIdRef = useRef<string | number | null>(loadAuthUser()?.id ?? null);
 
   const showToast = useCallback((message: string) => {
     setToastMsg(message);
@@ -128,24 +134,24 @@ export default function App() {
   }, []);
 
   const clearLocalSession = useCallback((redirectToLogin = false) => {
-    saveAuthToken('');
-    saveAuthUser(null);
-    try {
-      window.localStorage.removeItem('zamail_session');
-    } catch {
-      // ignore storage errors
-    }
+    sessionEpochRef.current += 1;
+    activeUserIdRef.current = null;
+    clearAllAccountStorage();
+    clearAttachmentCache();
     setToken('');
     setUser(null);
+    setProfile({...DEFAULT_PROFILE});
     setMail([]);
     setApiKeys([]);
     setActiveApiKey('');
-    saveApiKey('');
     setReadIds([]);
     setSelectedApp('');
     setQuery('');
     setUnreadOnly(false);
     setCurrentId(null);
+    setView('inbox');
+    setFreshCardId(null);
+    setOpenOriginRect(null);
     setDrawerOpen(false);
     setModal({type: 'none'});
     setProfileMenuAnchor(null);
@@ -173,8 +179,12 @@ export default function App() {
   }, [settingsOpen, goodbyeOpen]);
 
   const mergeRemoteProfile = useCallback(
-    (remote: Partial<ProfileSettings> | null) => {
+    (remote: Partial<ProfileSettings> | null, expectedEpoch?: number) => {
       if (!remote) return;
+      if (expectedEpoch !== undefined && expectedEpoch !== sessionEpochRef.current) {
+        return;
+      }
+      const userId = activeUserIdRef.current;
       setProfile((prev) => {
         const merged: ProfileSettings = {
           nama: remote.nama ?? prev.nama,
@@ -185,7 +195,9 @@ export default function App() {
           notif: remote.notif ?? prev.notif,
           calm: remote.calm ?? prev.calm,
         };
-        saveProfile(merged);
+        if (userId !== undefined && userId !== null && String(userId).trim() !== '') {
+          saveProfile(merged, userId);
+        }
         return merged;
       });
     },
@@ -194,8 +206,10 @@ export default function App() {
 
   const handleUpdateProfile = useCallback(
     (next: ProfileSettings, toastMessage?: string, syncServer = true): boolean => {
+      const epoch = sessionEpochRef.current;
+      const userId = activeUserIdRef.current ?? user?.id ?? null;
       setProfile(next);
-      const ok = saveProfile(next);
+      const ok = saveProfile(next, userId);
       if (toastMessage) showToast(toastMessage);
       if (syncServer && token) {
         void saveProfileSettings(token, {
@@ -208,7 +222,7 @@ export default function App() {
           calm: next.calm,
         })
           .then((remote) => {
-            mergeRemoteProfile(remote);
+            mergeRemoteProfile(remote, epoch);
           })
           .catch(() => {
             // Keep local preference if server sync fails temporarily
@@ -216,18 +230,21 @@ export default function App() {
       }
       return ok;
     },
-    [mergeRemoteProfile, profile.foto, showToast, token]
+    [mergeRemoteProfile, profile.foto, showToast, token, user?.id]
   );
 
   const handleUploadAvatar = useCallback(
     (blob: Blob | null, dataUrl: string) => {
       if (!token) return;
+      const epoch = sessionEpochRef.current;
       void uploadProfileAvatar(token, blob, dataUrl)
         .then((remote) => {
-          mergeRemoteProfile(remote);
+          mergeRemoteProfile(remote, epoch);
         })
         .catch(() => {
-          showToast('Foto tersimpan lokal, gagal sinkron ke server');
+          if (epoch === sessionEpochRef.current) {
+            showToast('Foto tersimpan lokal, gagal sinkron ke server');
+          }
         });
     },
     [mergeRemoteProfile, showToast, token]
@@ -265,8 +282,9 @@ export default function App() {
       setSettingsTab(tab);
       setSettingsOpen(true);
       if (token) {
+        const epoch = sessionEpochRef.current;
         void fetchProfileSettings(token)
-          .then((remote) => mergeRemoteProfile(remote))
+          .then((remote) => mergeRemoteProfile(remote, epoch))
           .catch(() => undefined);
       }
     },
@@ -315,6 +333,7 @@ export default function App() {
         setApiError('');
         return [];
       }
+      const epoch = sessionEpochRef.current;
       setLoading(true);
       setApiError('');
       try {
@@ -327,7 +346,9 @@ export default function App() {
           }),
           fetchItems(activeToken),
         ]);
+        if (epoch !== sessionEpochRef.current) return [];
         if (sessionUser) {
+          activeUserIdRef.current = sessionUser.id ?? activeUserIdRef.current;
           setUser(sessionUser);
           saveAuthUser(sessionUser);
           setProfile(loadProfile(sessionUser));
@@ -338,6 +359,7 @@ export default function App() {
             fetchApiKeys(activeToken).catch(() => null),
             fetchProfileSettings(activeToken).catch(() => null),
           ]);
+          if (epoch !== sessionEpochRef.current) return items;
           if (settings) {
             setApiKeys(settings.keys);
             const firstFullKey = settings.keys.find((k) => k.is_active && k.key)?.key;
@@ -347,20 +369,23 @@ export default function App() {
             }
           }
           if (remoteProfile) {
-            mergeRemoteProfile(remoteProfile);
+            mergeRemoteProfile(remoteProfile, epoch);
           }
         } catch {
           // settings.php optional if user has no keys/settings yet
         }
         return items;
       } catch (err) {
+        if (epoch !== sessionEpochRef.current) return [];
         handleApiFailure(err, 'Gagal memuat data dari server.');
         return [];
       } finally {
-        setLoading(false);
+        if (epoch === sessionEpochRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [handleApiFailure]
+    [handleApiFailure, mergeRemoteProfile]
   );
 
   useEffect(() => {
@@ -911,15 +936,47 @@ export default function App() {
   };
 
   const handleAuthComplete = (res: AuthResponse, mode: 'masuk' | 'daftar') => {
+    // 1. Wipe previous account session, storage, inbox, and attachment caches
+    sessionEpochRef.current += 1;
+    clearAllAccountStorage();
+    clearAttachmentCache();
     document.body.classList.remove('leave');
+
+    // 2. Store new isolated session
+    const nextUser = res.user;
+    const nextUserId = nextUser?.id ?? null;
+    activeUserIdRef.current = nextUserId;
     saveAuthToken(res.token);
-    saveAuthUser(res.user);
-    setToken(res.token);
-    setUser(res.user);
-    setProfile(loadProfile(res.user));
+    saveAuthUser(nextUser);
+
+    // 3. Build clean profile directly from response.user (no stale account fallback)
+    const freshProfile = buildProfileFromUser(nextUser);
+    if (nextUserId !== null && String(nextUserId).trim() !== '') {
+      saveProfile(freshProfile, nextUserId);
+    }
+
+    setMail([]);
+    setApiKeys([]);
+    setActiveApiKey('');
+    setReadIds([]);
+    setSelectedApp('');
+    setQuery('');
+    setUnreadOnly(false);
+    setCurrentId(null);
+    setView('inbox');
+    setFreshCardId(null);
+    setOpenOriginRect(null);
+    setDrawerOpen(false);
+    setProfileMenuAnchor(null);
+    setSettingsOpen(false);
     setGoodbyeOpen(false);
     setApiError('');
     setModal({type: 'none'});
+
+    setUser(nextUser);
+    setProfile(freshProfile);
+    setToken(res.token);
+
     const cleanPath = window.location.pathname === '/login' ? '/' : window.location.pathname;
     window.history.replaceState(null, '', cleanPath + window.location.search);
     document.title = 'ZAMAIL';
@@ -1094,6 +1151,7 @@ export default function App() {
 
   const profileSystemNode = (
     <ProfileSystem
+      accountKey={`${user?.id ?? ''}:${token ? token.slice(-6) : 'guest'}`}
       profile={profile}
       menuAnchor={profileMenuAnchor}
       settingsOpen={settingsOpen}

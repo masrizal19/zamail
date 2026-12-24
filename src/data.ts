@@ -3,7 +3,9 @@ import {AuthUser, BoardCategory, MailItem, ProfileSettings, ViewKey} from './typ
 export const TOKEN_STORAGE_KEY = 'zamail_token';
 export const USER_STORAGE_KEY = 'zamail_user';
 export const API_KEY_STORAGE_KEY = 'zamail_api_key';
-export const PROFILE_STORAGE_KEY = 'zamailProfil';
+export const PROFILE_KEY_PREFIX = 'zamail_profile_';
+export const SETTINGS_KEY_PREFIX = 'zamail_settings_';
+const LEGACY_PROFILE_KEY = 'zamailProfil';
 export const TTL = 300000; // 5 minutes in ms
 
 export const DEFAULT_PROFILE: ProfileSettings = {
@@ -146,6 +148,40 @@ export function saveApiKey(apiKey: string): void {
   }
 }
 
+export function getProfileStorageKey(userId: string | number): string {
+  return `${PROFILE_KEY_PREFIX}${String(userId).trim()}`;
+}
+
+export function getSettingsStorageKey(userId: string | number): string {
+  return `${SETTINGS_KEY_PREFIX}${String(userId).trim()}`;
+}
+
+export function clearAllAccountStorage(): void {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k === TOKEN_STORAGE_KEY ||
+        k === USER_STORAGE_KEY ||
+        k === API_KEY_STORAGE_KEY ||
+        k === LEGACY_PROFILE_KEY ||
+        k === 'zamail_session' ||
+        k.startsWith(PROFILE_KEY_PREFIX) ||
+        k.startsWith(SETTINGS_KEY_PREFIX)
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function sanitizeHandle(raw: string): string {
   const cleaned = raw
     .trim()
@@ -153,49 +189,108 @@ export function sanitizeHandle(raw: string): string {
     .replace(/^@/, '')
     .replace(/[^a-z0-9._]/g, '');
   if (cleaned.length >= 3) return cleaned.slice(0, 20);
+  if (cleaned.length > 0) return cleaned.padEnd(3, '0');
   return 'akunsaya';
 }
 
-export function loadProfile(fallbackUser?: AuthUser | null): ProfileSettings {
-  let stored: Partial<ProfileSettings> = {};
-  try {
-    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        stored = parsed as Partial<ProfileSettings>;
-      }
-    }
-  } catch {
-    stored = {};
-  }
-
-  const fallbackName =
-    fallbackUser?.display_name || fallbackUser?.name || DEFAULT_PROFILE.nama;
-  const fallbackHandle = fallbackUser?.email
-    ? sanitizeHandle(fallbackUser.email.split('@')[0])
-    : DEFAULT_PROFILE.user;
-
+export function buildProfileFromUser(user: AuthUser | null | undefined): ProfileSettings {
+  if (!user) return {...DEFAULT_PROFILE};
+  const emailPrefix =
+    typeof user.email === 'string' && user.email.includes('@')
+      ? user.email.split('@')[0].trim()
+      : '';
+  const nama =
+    (typeof user.display_name === 'string' && user.display_name.trim()) ||
+    (typeof user.name === 'string' && user.name.trim()) ||
+    emailPrefix ||
+    DEFAULT_PROFILE.nama;
+  const rawHandle =
+    (typeof user.username === 'string' && user.username.trim()) || emailPrefix;
+  const handle = rawHandle ? sanitizeHandle(rawHandle) : DEFAULT_PROFILE.user;
   return {
-    nama:
-      typeof stored.nama === 'string' && stored.nama.trim()
-        ? stored.nama
-        : fallbackName,
-    user:
-      typeof stored.user === 'string' && /^[a-z0-9._]{3,20}$/.test(stored.user)
-        ? stored.user
-        : fallbackHandle,
-    foto: typeof stored.foto === 'string' ? stored.foto : DEFAULT_PROFILE.foto,
-    privat: typeof stored.privat === 'boolean' ? stored.privat : DEFAULT_PROFILE.privat,
-    hideotp: typeof stored.hideotp === 'boolean' ? stored.hideotp : DEFAULT_PROFILE.hideotp,
-    notif: typeof stored.notif === 'boolean' ? stored.notif : DEFAULT_PROFILE.notif,
-    calm: typeof stored.calm === 'boolean' ? stored.calm : DEFAULT_PROFILE.calm,
+    nama,
+    user: handle,
+    foto: typeof user.avatar_url === 'string' ? user.avatar_url : '',
+    privat: Boolean(user.is_private),
+    hideotp: false,
+    notif: true,
+    calm: false,
   };
 }
 
-export function saveProfile(profile: ProfileSettings): boolean {
+export function loadProfile(fallbackUser?: AuthUser | null): ProfileSettings {
+  const base = buildProfileFromUser(fallbackUser);
+  const userId = fallbackUser?.id;
+  if (userId === undefined || userId === null || String(userId).trim() === '') {
+    return base;
+  }
+
+  let storedProfile: Partial<ProfileSettings> = {};
+  let storedSettings: Partial<ProfileSettings> = {};
   try {
-    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    const rawP = localStorage.getItem(getProfileStorageKey(userId));
+    if (rawP) {
+      const parsed = JSON.parse(rawP);
+      if (parsed && typeof parsed === 'object') {
+        storedProfile = parsed as Partial<ProfileSettings>;
+      }
+    }
+    const rawS = localStorage.getItem(getSettingsStorageKey(userId));
+    if (rawS) {
+      const parsed = JSON.parse(rawS);
+      if (parsed && typeof parsed === 'object') {
+        storedSettings = parsed as Partial<ProfileSettings>;
+      }
+    }
+  } catch {
+    storedProfile = {};
+    storedSettings = {};
+  }
+
+  return {
+    nama:
+      typeof storedProfile.nama === 'string' && storedProfile.nama.trim()
+        ? storedProfile.nama
+        : base.nama,
+    user:
+      typeof storedProfile.user === 'string' && /^[a-z0-9._]{3,20}$/.test(storedProfile.user)
+        ? storedProfile.user
+        : base.user,
+    foto: typeof storedProfile.foto === 'string' ? storedProfile.foto : base.foto,
+    privat: typeof storedProfile.privat === 'boolean' ? storedProfile.privat : base.privat,
+    hideotp:
+      typeof storedSettings.hideotp === 'boolean' ? storedSettings.hideotp : base.hideotp,
+    notif: typeof storedSettings.notif === 'boolean' ? storedSettings.notif : base.notif,
+    calm: typeof storedSettings.calm === 'boolean' ? storedSettings.calm : base.calm,
+  };
+}
+
+export function saveProfile(
+  profile: ProfileSettings,
+  userId?: string | number | null
+): boolean {
+  if (userId === undefined || userId === null || String(userId).trim() === '') {
+    return false;
+  }
+  try {
+    localStorage.removeItem(LEGACY_PROFILE_KEY);
+    localStorage.setItem(
+      getProfileStorageKey(userId),
+      JSON.stringify({
+        nama: profile.nama,
+        user: profile.user,
+        foto: profile.foto,
+        privat: profile.privat,
+      })
+    );
+    localStorage.setItem(
+      getSettingsStorageKey(userId),
+      JSON.stringify({
+        hideotp: profile.hideotp,
+        notif: profile.notif,
+        calm: profile.calm,
+      })
+    );
     return true;
   } catch {
     return false;

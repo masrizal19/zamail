@@ -36,6 +36,7 @@ const CAM_PATH = 'M4 7h4l2-3h4l2 3h4v13H4zM12 17a4 4 0 100-8 4 4 0 000 8z';
 const LOGOUT_PATH = 'M10 4H5v16h5M15 8l4 4-4 4M19 12H9';
 
 interface ProfileSystemProps {
+  accountKey: string;
   profile: ProfileSettings;
   menuAnchor: HTMLElement | null;
   settingsOpen: boolean;
@@ -58,6 +59,7 @@ interface ProfileSystemProps {
 }
 
 export function ProfileSystem({
+  accountKey,
   profile,
   menuAnchor,
   settingsOpen,
@@ -137,6 +139,15 @@ export function ProfileSystem({
     const t = window.setTimeout(updateGlide, 60);
     return () => window.clearTimeout(t);
   }, [settingsOpen, settingsTab, updateGlide]);
+
+  useEffect(() => {
+    setEditing('');
+    setEditValue('');
+    setLookupInput('');
+    setLookupBusy(false);
+    setLookupError('');
+    setLookedUp(null);
+  }, [accountKey]);
 
   useEffect(() => {
     if (settingsOpen) {

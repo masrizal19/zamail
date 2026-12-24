@@ -58,8 +58,11 @@ export interface AuthUser {
   id?: number | string;
   name?: string;
   display_name?: string;
+  username?: string;
   email?: string;
   phone?: string;
+  avatar_url?: string;
+  is_private?: boolean;
 }
 
 export interface ProfileSettings {

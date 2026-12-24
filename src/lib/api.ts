@@ -375,10 +375,43 @@ export async function loginUser(email: string, password: string): Promise<AuthRe
     throw new ApiError(200, 'Server tidak mengembalikan token autentikasi.');
   }
 
-  const rawUser = (dataObj.user && typeof dataObj.user === 'object' && !Array.isArray(dataObj.user)
-    ? dataObj.user
-    : null) as AuthUser | null;
+  const rawUserObj =
+    dataObj.user && typeof dataObj.user === 'object' && !Array.isArray(dataObj.user)
+      ? (dataObj.user as Record<string, unknown>)
+      : null;
+  const rawUser = rawUserObj ? normalizeAuthUser(rawUserObj) : null;
   return {ok: true, token, user: rawUser};
+}
+
+function normalizeAuthUser(raw: Record<string, unknown>): AuthUser {
+  const displayName =
+    typeof raw.display_name === 'string' && raw.display_name.trim()
+      ? raw.display_name.trim()
+      : typeof raw.name === 'string' && raw.name.trim()
+      ? raw.name.trim()
+      : undefined;
+  const username =
+    typeof raw.username === 'string' && raw.username.trim()
+      ? raw.username.trim().replace(/^@/, '').toLowerCase()
+      : typeof raw.user === 'string' && raw.user.trim()
+      ? raw.user.trim().replace(/^@/, '').toLowerCase()
+      : undefined;
+  const avatarUrl = resolveAvatarUrl(
+    raw.avatar_url ?? raw.avatar ?? raw.foto ?? raw.photo_url
+  );
+  return {
+    id: raw.id as number | string | undefined,
+    display_name: displayName,
+    name: displayName,
+    username,
+    email: typeof raw.email === 'string' ? raw.email.trim().toLowerCase() : undefined,
+    phone: typeof raw.phone === 'string' ? raw.phone.trim() : undefined,
+    avatar_url: avatarUrl || undefined,
+    is_private:
+      raw.is_private !== undefined || raw.privat !== undefined
+        ? toBool(raw.is_private ?? raw.privat, false)
+        : undefined,
+  };
 }
 
 export async function registerUser(
@@ -398,18 +431,25 @@ export async function registerUser(
       password,
     },
   });
-  const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
-    string,
-    unknown
-  >;
+  const dataObj = (res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+    ? res.data
+    : res) as Record<string, unknown>;
   const rawToken = dataObj.token ?? dataObj.access_token;
   const token = typeof rawToken === 'string' ? rawToken.trim() : '';
   if (!token) {
     throw new ApiError(401, 'Pendaftaran berhasil, silakan masuk dengan akun Anda.');
   }
-  const rawUser = (dataObj.user && typeof dataObj.user === 'object'
-    ? dataObj.user
-    : null) as AuthUser | null;
+  const rawUserObj =
+    dataObj.user && typeof dataObj.user === 'object' && !Array.isArray(dataObj.user)
+      ? (dataObj.user as Record<string, unknown>)
+      : null;
+  const rawUser = rawUserObj
+    ? normalizeAuthUser(rawUserObj)
+    : normalizeAuthUser({
+        display_name: displayName.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone?.trim() || '',
+      });
   return {ok: res.ok === true || dataObj.ok === true || Boolean(token), token, user: rawUser};
 }
 
@@ -419,21 +459,14 @@ export async function verifySession(token: string): Promise<AuthUser | null> {
     token,
     timeoutMs: AUTH_TIMEOUT_MS,
   });
-  const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
-    string,
-    unknown
-  >;
-  if (dataObj.user && typeof dataObj.user === 'object') {
-    return dataObj.user as AuthUser;
+  const dataObj = (res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+    ? res.data
+    : res) as Record<string, unknown>;
+  if (dataObj.user && typeof dataObj.user === 'object' && !Array.isArray(dataObj.user)) {
+    return normalizeAuthUser(dataObj.user as Record<string, unknown>);
   }
   if (dataObj.email || dataObj.display_name || dataObj.name || dataObj.id) {
-    return {
-      id: dataObj.id as number | string | undefined,
-      display_name: dataObj.display_name as string | undefined,
-      name: (dataObj.display_name ?? dataObj.name) as string | undefined,
-      email: dataObj.email as string | undefined,
-      phone: dataObj.phone as string | undefined,
-    };
+    return normalizeAuthUser(dataObj);
   }
   return null;
 }
@@ -586,6 +619,17 @@ export async function markAllItemsRead(token: string): Promise<void> {
 }
 
 const serverBlobUrlCache = new Map<string, string>();
+
+export function clearAttachmentCache(): void {
+  for (const url of serverBlobUrlCache.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore revoke errors
+    }
+  }
+  serverBlobUrlCache.clear();
+}
 
 export async function fetchAttachmentBlobUrl(
   token: string,

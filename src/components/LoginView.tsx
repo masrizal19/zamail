@@ -1,5 +1,5 @@
 import {FormEvent, useCallback, useEffect, useRef, useState} from 'react';
-import {saveAuthToken, saveAuthUser} from '../data';
+import {clearAllAccountStorage, saveAuthToken, saveAuthUser} from '../data';
 import {AuthResponse, isZamailEmail, normalizeZamailEmail} from '../lib/api';
 import {ZamailLogoMark} from './Icons';
 
@@ -241,6 +241,7 @@ export function LoginView({
         fail('masuk', 'Respons login tidak valid atau token tidak ditemukan.');
         return;
       }
+      clearAllAccountStorage();
       saveAuthToken(res.token);
       saveAuthUser(res.user);
       enter(res, 'masuk');
@@ -289,6 +290,13 @@ export function LoginView({
     setRegMsg('');
     try {
       const res = await onRegister(trimmedName, normalizedEmail, rpass, cleanedPhone);
+      if (!res || !res.token) {
+        fail('daftar', 'Respons pendaftaran tidak valid atau token tidak ditemukan.');
+        return;
+      }
+      clearAllAccountStorage();
+      saveAuthToken(res.token);
+      saveAuthUser(res.user);
       enter(res, 'daftar');
     } catch (err) {
       const message =
