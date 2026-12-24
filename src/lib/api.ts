@@ -398,17 +398,45 @@ function normalizeAuthUser(raw: Record<string, unknown>): AuthUser {
       : typeof raw.user === 'string' && raw.user.trim()
       ? raw.user.trim().replace(/^@/, '').toLowerCase()
       : undefined;
-  const avatarUrl = resolveAvatarUrl(
-    raw.avatar_url ?? raw.avatar ?? raw.foto ?? raw.photo_url
-  );
+  const userId = raw.id as number | string | undefined;
+  const hasAvatarFlag =
+    raw.has_avatar !== undefined ? toBool(raw.has_avatar, false) : undefined;
+  const avatarUpdatedAt =
+    typeof raw.avatar_updated_at === 'string' || typeof raw.avatar_updated_at === 'number'
+      ? raw.avatar_updated_at
+      : undefined;
+  const rawAvatarField =
+    raw.avatar_url !== undefined
+      ? raw.avatar_url
+      : raw.avatar !== undefined
+      ? raw.avatar
+      : raw.foto !== undefined
+      ? raw.foto
+      : raw.photo_url;
+  const resolvedAvatar = resolveAvatarUrl(rawAvatarField);
+  let avatarUrl: string | undefined;
+  if (hasAvatarFlag === false || rawAvatarField === null || rawAvatarField === '') {
+    avatarUrl = '';
+  } else if (resolvedAvatar) {
+    avatarUrl = resolvedAvatar;
+  } else if (
+    userId !== undefined &&
+    userId !== null &&
+    String(userId).trim() !== '' &&
+    (hasAvatarFlag === true || avatarUpdatedAt !== undefined)
+  ) {
+    avatarUrl = buildAvatarUrl(userId, avatarUpdatedAt ?? (raw.updated_at as string | number | undefined));
+  }
   return {
-    id: raw.id as number | string | undefined,
+    id: userId,
     display_name: displayName,
     name: displayName,
     username,
     email: typeof raw.email === 'string' ? raw.email.trim().toLowerCase() : undefined,
     phone: typeof raw.phone === 'string' ? raw.phone.trim() : undefined,
-    avatar_url: avatarUrl || undefined,
+    avatar_url: avatarUrl,
+    has_avatar: hasAvatarFlag,
+    avatar_updated_at: avatarUpdatedAt,
     is_private:
       raw.is_private !== undefined || raw.privat !== undefined
         ? toBool(raw.is_private ?? raw.privat, false)
@@ -798,25 +826,41 @@ export async function deleteApiKey(token: string, id: number | string): Promise<
   });
 }
 
+export function buildAvatarUrl(
+  userId: string | number,
+  updatedAt?: string | number
+): string {
+  const stamp =
+    updatedAt !== undefined && updatedAt !== null && String(updatedAt).trim() !== ''
+      ? String(updatedAt).trim()
+      : String(Date.now());
+  return `${apiUrl('/avatar.php')}?user_id=${encodeURIComponent(
+    String(userId).trim()
+  )}&t=${encodeURIComponent(stamp)}`;
+}
+
 function resolveAvatarUrl(raw: unknown): string | undefined {
+  if (raw === null) return '';
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^(data:image\/|https?:\/\/)/i.test(trimmed)) return trimmed;
+  if (/^(data:|blob:)/i.test(trimmed)) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
   if (trimmed.startsWith('/')) {
     try {
       const origin = new URL(API_BASE_URL).origin;
       return `${origin}${trimmed}`;
     } catch {
-      return trimmed;
+      return undefined;
     }
   }
-  return trimmed;
+  return apiUrl(trimmed);
 }
 
 function extractProfileFieldsFromObj(
   raw: Record<string, unknown>,
-  out: Partial<ProfileSettings>
+  out: Partial<ProfileSettings>,
+  fallbackUserId?: string | number
 ): void {
   const namaRaw = raw.display_name ?? raw.nama ?? raw.name;
   if (typeof namaRaw === 'string' && namaRaw.trim()) {
@@ -837,10 +881,31 @@ function extractProfileFieldsFromObj(
       : raw.foto !== undefined
       ? raw.foto
       : raw.photo_url;
+  const hasAvatarFlag =
+    raw.has_avatar !== undefined ? toBool(raw.has_avatar, false) : undefined;
+  const avatarUpdatedAt =
+    typeof raw.avatar_updated_at === 'string' || typeof raw.avatar_updated_at === 'number'
+      ? raw.avatar_updated_at
+      : typeof raw.updated_at === 'string' || typeof raw.updated_at === 'number'
+      ? raw.updated_at
+      : undefined;
   const resolvedAvatar = resolveAvatarUrl(avatarRaw);
-  if (resolvedAvatar !== undefined) {
+  const candidateUserId = raw.id ?? raw.user_id ?? fallbackUserId;
+
+  if (hasAvatarFlag === false || avatarRaw === null || avatarRaw === '') {
+    out.foto = '';
+  } else if (resolvedAvatar) {
     out.foto = resolvedAvatar;
+  } else if (
+    (hasAvatarFlag === true ||
+      (raw.avatar_updated_at !== undefined && raw.avatar_updated_at !== null && raw.avatar_updated_at !== '')) &&
+    candidateUserId !== undefined &&
+    candidateUserId !== null &&
+    String(candidateUserId).trim() !== ''
+  ) {
+    out.foto = buildAvatarUrl(candidateUserId as string | number, avatarUpdatedAt);
   }
+
   if (raw.is_private !== undefined || raw.privat !== undefined) {
     out.privat = toBool(raw.is_private ?? raw.privat, false);
   }
@@ -870,11 +935,20 @@ function normalizeRemoteProfile(res: Record<string, unknown>): Partial<ProfileSe
   const settingsObj = asObj(dataObj.settings) ?? asObj(res.settings);
   const profileObj = asObj(dataObj.profile) ?? asObj(res.profile);
 
-  if (res !== dataObj) extractProfileFieldsFromObj(res, out);
-  extractProfileFieldsFromObj(dataObj, out);
-  if (userObj) extractProfileFieldsFromObj(userObj, out);
-  if (settingsObj) extractProfileFieldsFromObj(settingsObj, out);
-  if (profileObj) extractProfileFieldsFromObj(profileObj, out);
+  const fallbackUserId = (userObj?.id ??
+    profileObj?.id ??
+    profileObj?.user_id ??
+    settingsObj?.user_id ??
+    dataObj.user_id ??
+    dataObj.id ??
+    res.user_id ??
+    res.id) as string | number | undefined;
+
+  if (res !== dataObj) extractProfileFieldsFromObj(res, out, fallbackUserId);
+  extractProfileFieldsFromObj(dataObj, out, fallbackUserId);
+  if (userObj) extractProfileFieldsFromObj(userObj, out, fallbackUserId);
+  if (settingsObj) extractProfileFieldsFromObj(settingsObj, out, fallbackUserId);
+  if (profileObj) extractProfileFieldsFromObj(profileObj, out, fallbackUserId);
 
   return Object.keys(out).length > 0 ? out : null;
 }
@@ -954,9 +1028,8 @@ export async function saveProfileSettings(
     body.username = patch.user;
     body.user = patch.user;
   }
-  if (patch.foto !== undefined) {
-    body.avatar_url = patch.foto;
-    body.avatar = patch.foto;
+  if (patch.foto !== undefined && /^https?:\/\//i.test(patch.foto.trim())) {
+    body.avatar_url = patch.foto.trim();
   }
   if (patch.privat !== undefined) {
     body.is_private = patch.privat;
@@ -999,30 +1072,90 @@ export async function saveProfileSettings(
   }
 }
 
+export interface AvatarUploadResult {
+  avatarUrl: string;
+  profile: Partial<ProfileSettings> | null;
+}
+
 export async function uploadProfileAvatar(
   token: string,
   blob: Blob | null,
-  dataUrl: string
-): Promise<Partial<ProfileSettings> | null> {
+  dataUrl: string,
+  userId?: string | number | null
+): Promise<AvatarUploadResult> {
+  let res: Record<string, unknown> | null = null;
+  let lastErr: unknown = null;
+
   if (blob) {
     try {
       const fd = new FormData();
-      fd.append('action', 'upload_avatar');
       fd.append('avatar', blob, 'avatar.jpg');
-      fd.append('file', blob, 'avatar.jpg');
-      const res = await requestJson<Record<string, unknown>>('/settings.php', {
+      res = await requestJson<Record<string, unknown>>('/avatar.php', {
         method: 'POST',
         token,
         timeoutMs: AUTH_TIMEOUT_MS,
         cache: 'no-store',
         formData: fd,
       });
-      return normalizeRemoteProfile(res);
-    } catch {
-      // Fallback to JSON PATCH/POST if server expects data URL payload
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        throw err;
+      }
+      lastErr = err;
     }
   }
-  return saveProfileSettings(token, {foto: dataUrl});
+
+  if (!res) {
+    try {
+      res = await requestJson<Record<string, unknown>>('/avatar.php', {
+        method: 'POST',
+        token,
+        timeoutMs: AUTH_TIMEOUT_MS,
+        cache: 'no-store',
+        body: {avatar_base64: dataUrl},
+      });
+    } catch (err) {
+      throw err ?? lastErr ?? new ApiError(500, 'Gagal mengunggah foto profil.');
+    }
+  }
+
+  const profile = normalizeRemoteProfile(res);
+  const dataObj = asObj(res.data) ?? res;
+  const userObj = asObj(dataObj.user) ?? asObj(res.user);
+  const profileObj = asObj(dataObj.profile) ?? asObj(res.profile);
+  const resolvedId = (profileObj?.id ??
+    userObj?.id ??
+    dataObj.user_id ??
+    res.user_id ??
+    userId) as string | number | undefined;
+  const updatedAt = (profileObj?.avatar_updated_at ??
+    userObj?.avatar_updated_at ??
+    dataObj.avatar_updated_at ??
+    res.avatar_updated_at ??
+    dataObj.updated_at ??
+    res.updated_at ??
+    Date.now()) as string | number;
+
+  let avatarUrl = profile?.foto || '';
+  if (!avatarUrl && resolvedId !== undefined && resolvedId !== null && String(resolvedId).trim() !== '') {
+    avatarUrl = buildAvatarUrl(resolvedId, updatedAt);
+  }
+  return {
+    avatarUrl,
+    profile: profile ? {...profile, foto: avatarUrl || profile.foto} : avatarUrl ? {foto: avatarUrl} : null,
+  };
+}
+
+export async function deleteProfileAvatar(
+  token: string
+): Promise<Partial<ProfileSettings> | null> {
+  const res = await requestJson<Record<string, unknown>>('/avatar.php', {
+    method: 'DELETE',
+    token,
+    timeoutMs: AUTH_TIMEOUT_MS,
+    cache: 'no-store',
+  });
+  return normalizeRemoteProfile(res);
 }
 
 export async function fetchPublicProfile(
@@ -1034,11 +1167,7 @@ export async function fetchPublicProfile(
     throw new ApiError(400, 'Masukkan @username atau email pengguna.');
   }
   const params = new URLSearchParams();
-  if (trimmed.includes('@') && !trimmed.startsWith('@')) {
-    params.set('email', trimmed.toLowerCase());
-  } else {
-    params.set('username', trimmed.replace(/^@/, '').toLowerCase());
-  }
+  params.set('handle', trimmed.replace(/^@/, '').toLowerCase());
 
   const res = await requestJson<Record<string, unknown>>(
     `/profile.php?${params.toString()}`,
@@ -1046,6 +1175,7 @@ export async function fetchPublicProfile(
       method: 'GET',
       token: token || undefined,
       timeoutMs: AUTH_TIMEOUT_MS,
+      cache: 'no-store',
     }
   );
 
@@ -1069,9 +1199,28 @@ export async function fetchPublicProfile(
       ? 'Profil privat'
       : trimmed.replace(/^@/, '');
 
-  const avatarUrl = resolveAvatarUrl(
+  const rawId = raw.id ?? raw.user_id ?? dataObj.id;
+  const hasAvatarFlag =
+    raw.has_avatar !== undefined ? toBool(raw.has_avatar, false) : undefined;
+  const avatarUpdatedAt =
+    typeof raw.avatar_updated_at === 'string' || typeof raw.avatar_updated_at === 'number'
+      ? raw.avatar_updated_at
+      : typeof raw.updated_at === 'string' || typeof raw.updated_at === 'number'
+      ? raw.updated_at
+      : undefined;
+  let avatarUrl = resolveAvatarUrl(
     raw.avatar_url ?? raw.avatar ?? raw.foto ?? raw.photo_url
   );
+  if (
+    !avatarUrl &&
+    hasAvatarFlag !== false &&
+    rawId !== undefined &&
+    rawId !== null &&
+    String(rawId).trim() !== '' &&
+    (hasAvatarFlag === true || raw.avatar_updated_at !== undefined)
+  ) {
+    avatarUrl = buildAvatarUrl(rawId as string | number, avatarUpdatedAt);
+  }
 
   if (isPrivate) {
     return {

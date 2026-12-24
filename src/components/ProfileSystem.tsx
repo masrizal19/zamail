@@ -47,7 +47,8 @@ interface ProfileSystemProps {
     toastMessage?: string,
     syncServer?: boolean
   ) => boolean;
-  onUploadAvatar: (blob: Blob | null, dataUrl: string) => void;
+  onUploadAvatar: (blob: Blob | null, dataUrl: string) => Promise<boolean> | void;
+  onDeleteAvatar: () => Promise<void> | void;
   onLookupProfile: (query: string) => Promise<PublicUserProfile>;
   onCloseMenu: (restoreFocus?: boolean) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
@@ -67,6 +68,7 @@ export function ProfileSystem({
   goodbyeOpen,
   onUpdateProfile,
   onUploadAvatar,
+  onDeleteAvatar,
   onLookupProfile,
   onCloseMenu,
   onOpenSettings,
@@ -326,23 +328,22 @@ export function ProfileSystem({
       }
       URL.revokeObjectURL(objectUrl);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-      const ok = onUpdateProfile({...profile, foto: dataUrl}, undefined, false);
       canvas.toBlob(
         (blob) => {
-          onUploadAvatar(blob, dataUrl);
+          void Promise.resolve(onUploadAvatar(blob, dataUrl)).then((ok) => {
+            if (ok !== false && settingsOpen) {
+              setAvatarGlow(false);
+              window.requestAnimationFrame(() => {
+                setAvatarGlow(true);
+                if (glowTimerRef.current) window.clearTimeout(glowTimerRef.current);
+                glowTimerRef.current = window.setTimeout(() => setAvatarGlow(false), 1250);
+              });
+            }
+          });
         },
         'image/jpeg',
         0.85
       );
-      if (settingsOpen) {
-        setAvatarGlow(false);
-        window.requestAnimationFrame(() => {
-          setAvatarGlow(true);
-          if (glowTimerRef.current) window.clearTimeout(glowTimerRef.current);
-          glowTimerRef.current = window.setTimeout(() => setAvatarGlow(false), 1250);
-        });
-      }
-      onToast(ok ? 'Foto profil diperbarui' : 'Foto berubah, tapi tidak tersimpan permanen');
     };
     img.src = objectUrl;
   };
@@ -559,7 +560,7 @@ export function ProfileSystem({
                         <button
                           type="button"
                           className="soft"
-                          onClick={() => onUpdateProfile({...profile, foto: ''}, 'Foto dihapus')}
+                          onClick={() => void onDeleteAvatar()}
                         >
                           Hapus
                         </button>

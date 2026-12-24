@@ -193,6 +193,11 @@ export function sanitizeHandle(raw: string): string {
   return 'akunsaya';
 }
 
+export function isRemoteAvatarUrl(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  return /^https?:\/\//i.test(url.trim());
+}
+
 export function buildProfileFromUser(user: AuthUser | null | undefined): ProfileSettings {
   if (!user) return {...DEFAULT_PROFILE};
   const emailPrefix =
@@ -210,7 +215,7 @@ export function buildProfileFromUser(user: AuthUser | null | undefined): Profile
   return {
     nama,
     user: handle,
-    foto: typeof user.avatar_url === 'string' ? user.avatar_url : '',
+    foto: isRemoteAvatarUrl(user.avatar_url) ? user.avatar_url!.trim() : '',
     privat: Boolean(user.is_private),
     hideotp: false,
     notif: true,
@@ -247,6 +252,11 @@ export function loadProfile(fallbackUser?: AuthUser | null): ProfileSettings {
     storedSettings = {};
   }
 
+  const storedFoto =
+    typeof storedProfile.foto === 'string' && isRemoteAvatarUrl(storedProfile.foto)
+      ? storedProfile.foto.trim()
+      : '';
+
   return {
     nama:
       typeof storedProfile.nama === 'string' && storedProfile.nama.trim()
@@ -256,7 +266,7 @@ export function loadProfile(fallbackUser?: AuthUser | null): ProfileSettings {
       typeof storedProfile.user === 'string' && /^[a-z0-9._]{3,20}$/.test(storedProfile.user)
         ? storedProfile.user
         : base.user,
-    foto: typeof storedProfile.foto === 'string' ? storedProfile.foto : base.foto,
+    foto: storedFoto || base.foto,
     privat: typeof storedProfile.privat === 'boolean' ? storedProfile.privat : base.privat,
     hideotp:
       typeof storedSettings.hideotp === 'boolean' ? storedSettings.hideotp : base.hideotp,
@@ -274,12 +284,13 @@ export function saveProfile(
   }
   try {
     localStorage.removeItem(LEGACY_PROFILE_KEY);
+    const safeFoto = isRemoteAvatarUrl(profile.foto) ? profile.foto.trim() : '';
     localStorage.setItem(
       getProfileStorageKey(userId),
       JSON.stringify({
         nama: profile.nama,
         user: profile.user,
-        foto: profile.foto,
+        foto: safeFoto,
         privat: profile.privat,
       })
     );

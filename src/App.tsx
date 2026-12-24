@@ -33,6 +33,7 @@ import {
   createShareLink,
   deleteApiKey,
   deleteItemPermanently,
+  deleteProfileAvatar,
   fetchApiKeys,
   fetchItems,
   fetchPublicProfile,
@@ -238,7 +239,6 @@ export default function App() {
             const serverProfile = await saveProfileSettings(token, {
               nama: next.nama,
               user: next.user,
-              foto: next.foto !== profile.foto ? next.foto : undefined,
               privat: next.privat,
               hideotp: next.hideotp,
               notif: next.notif,
@@ -263,29 +263,93 @@ export default function App() {
       }
       return ok;
     },
-    [mergeRemoteProfile, profile.foto, showToast, token, user?.id]
+    [mergeRemoteProfile, showToast, token, user?.id]
   );
 
   const handleUploadAvatar = useCallback(
-    (blob: Blob | null, dataUrl: string) => {
-      if (!token) return;
+    async (blob: Blob | null, dataUrl: string): Promise<boolean> => {
+      if (!token) {
+        showToast('Silakan masuk terlebih dahulu');
+        return false;
+      }
       const epoch = sessionEpochRef.current;
-      void (async () => {
-        try {
-          const serverProfile = await uploadProfileAvatar(token, blob, dataUrl);
-          if (epoch !== sessionEpochRef.current) return;
-          if (serverProfile) {
-            mergeRemoteProfile(serverProfile, epoch);
-          }
-        } catch {
-          if (epoch === sessionEpochRef.current) {
-            showToast('Foto tersimpan lokal, gagal sinkron ke server');
-          }
+      const userId = activeUserIdRef.current ?? user?.id ?? null;
+      try {
+        const result = await uploadProfileAvatar(token, blob, dataUrl, userId);
+        if (epoch !== sessionEpochRef.current) return false;
+        const nextFoto = result.avatarUrl || result.profile?.foto || '';
+        mergeRemoteProfile(
+          result.profile ? {...result.profile, foto: nextFoto} : {foto: nextFoto},
+          epoch
+        );
+        if (user) {
+          const updatedUser: AuthUser = {
+            ...user,
+            avatar_url: nextFoto,
+            has_avatar: Boolean(nextFoto),
+          };
+          setUser(updatedUser);
+          saveAuthUser(updatedUser);
         }
-      })();
+        showToast('Foto profil diperbarui');
+        return true;
+      } catch (err) {
+        if (epoch !== sessionEpochRef.current) return false;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          clearLocalSession(true);
+          setApiError(err.message || 'Token tidak valid atau sesi kedaluwarsa.');
+          showToast(err.message || 'Token tidak valid atau sesi kedaluwarsa.');
+          return false;
+        }
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Gagal mengunggah foto profil ke server.';
+        showToast(msg);
+        return false;
+      }
     },
-    [mergeRemoteProfile, showToast, token]
+    [clearLocalSession, mergeRemoteProfile, showToast, token, user]
   );
+
+  const handleDeleteAvatar = useCallback(async () => {
+    if (!token) {
+      showToast('Silakan masuk terlebih dahulu');
+      return;
+    }
+    const epoch = sessionEpochRef.current;
+    try {
+      const serverProfile = await deleteProfileAvatar(token);
+      if (epoch !== sessionEpochRef.current) return;
+      mergeRemoteProfile(
+        serverProfile ? {...serverProfile, foto: ''} : {foto: ''},
+        epoch
+      );
+      if (user) {
+        const updatedUser: AuthUser = {
+          ...user,
+          avatar_url: '',
+          has_avatar: false,
+        };
+        setUser(updatedUser);
+        saveAuthUser(updatedUser);
+      }
+      showToast('Foto dihapus');
+    } catch (err) {
+      if (epoch !== sessionEpochRef.current) return;
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        clearLocalSession(true);
+        setApiError(err.message || 'Token tidak valid atau sesi kedaluwarsa.');
+        showToast(err.message || 'Token tidak valid atau sesi kedaluwarsa.');
+        return;
+      }
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal menghapus foto profil di server.';
+      showToast(msg);
+    }
+  }, [clearLocalSession, mergeRemoteProfile, showToast, token, user]);
 
   const handleLookupProfile = useCallback(
     (target: string) => fetchPublicProfile(token, target),
@@ -1257,6 +1321,7 @@ export default function App() {
       goodbyeOpen={goodbyeOpen}
       onUpdateProfile={handleUpdateProfile}
       onUploadAvatar={handleUploadAvatar}
+      onDeleteAvatar={handleDeleteAvatar}
       onLookupProfile={handleLookupProfile}
       onCloseMenu={handleCloseProfileMenu}
       onOpenSettings={handleOpenSettings}

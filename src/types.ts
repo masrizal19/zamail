@@ -62,6 +62,8 @@ export interface AuthUser {
   email?: string;
   phone?: string;
   avatar_url?: string;
+  has_avatar?: boolean;
+  avatar_updated_at?: string | number;
   is_private?: boolean;
 }
 
