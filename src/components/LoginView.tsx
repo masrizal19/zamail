@@ -1,4 +1,5 @@
 import {FormEvent, useCallback, useEffect, useRef, useState} from 'react';
+import {saveAuthToken, saveAuthUser} from '../data';
 import {AuthResponse, isZamailEmail, normalizeZamailEmail} from '../lib/api';
 
 const GOOGLE_ICON_DATA_URI =
@@ -235,6 +236,12 @@ export function LoginView({
     setLoginMsg('');
     try {
       const res = await onLogin(normalizedEmail, pass);
+      if (!res || res.ok !== true || !res.token) {
+        fail('masuk', 'Respons login tidak valid atau token tidak ditemukan.');
+        return;
+      }
+      saveAuthToken(res.token);
+      saveAuthUser(res.user);
       enter(res, 'masuk');
     } catch (err) {
       const message =

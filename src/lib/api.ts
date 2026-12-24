@@ -54,6 +54,18 @@ interface RequestOptions {
   apiKey?: string;
   body?: unknown;
   formData?: FormData;
+  timeoutMs?: number;
+}
+
+const AUTH_TIMEOUT_MS = 12000;
+
+function isAbortError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      (err as {name?: string}).name === 'AbortError'
+  );
 }
 
 async function requestJson<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
@@ -71,7 +83,14 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
     headers['X-API-Key'] = options.apiKey;
   }
 
+  const controller = options.timeoutMs ? new AbortController() : null;
+  const timeoutId =
+    controller && options.timeoutMs
+      ? window.setTimeout(() => controller.abort(), options.timeoutMs)
+      : null;
+
   let response: Response;
+  let text = '';
   try {
     response = await fetch(apiUrl(endpoint), {
       method: options.method ?? 'GET',
@@ -81,21 +100,33 @@ async function requestJson<T>(endpoint: string, options: RequestOptions = {}): P
         : options.body !== undefined
         ? JSON.stringify(options.body)
         : undefined,
+      signal: controller?.signal,
     });
-  } catch {
+    text = await response.text();
+  } catch (err) {
+    if (isAbortError(err)) {
+      const secs = Math.round((options.timeoutMs ?? AUTH_TIMEOUT_MS) / 1000);
+      throw new ApiError(
+        408,
+        `Koneksi timeout setelah ${secs} detik. Periksa koneksi internet Anda lalu coba lagi.`
+      );
+    }
     throw new ApiError(
       0,
       `Gagal terhubung ke ${API_BASE_URL}. Pastikan endpoint backend PHP aktif dan mengizinkan CORS.`
     );
+  } finally {
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+    }
   }
 
-  const text = await response.text();
   let data: Record<string, unknown> = {};
   let parsedOk = !text;
   if (text) {
     try {
       const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === 'object') {
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         data = parsed as Record<string, unknown>;
         parsedOk = true;
       }
@@ -254,27 +285,98 @@ export function normalizeMailItem(raw: Record<string, unknown>): MailItem {
 }
 
 export interface AuthResponse {
+  ok: boolean;
   token: string;
   user: AuthUser | null;
 }
 
 export async function loginUser(email: string, password: string): Promise<AuthResponse> {
-  const res = await requestJson<Record<string, unknown>>('/auth.php', {
-    method: 'POST',
-    body: {action: 'login', email, password},
-  });
-  const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
-    string,
-    unknown
-  >;
-  const token = String(dataObj.token ?? dataObj.access_token ?? '');
-  if (!token) {
-    throw new ApiError(401, 'Server tidak mengembalikan token autentikasi.');
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), AUTH_TIMEOUT_MS);
+
+  let response: Response;
+  let text = '';
+  try {
+    response = await fetch(apiUrl('/auth.php'), {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({action: 'login', email, password}),
+      signal: controller.signal,
+    });
+    text = await response.text();
+  } catch (err) {
+    if (isAbortError(err)) {
+      throw new ApiError(
+        408,
+        'Koneksi login timeout (12 detik). Periksa koneksi atau coba lagi.'
+      );
+    }
+    throw new ApiError(
+      0,
+      `Gagal terhubung ke ${API_BASE_URL}. Pastikan endpoint backend PHP aktif dan mengizinkan CORS.`
+    );
+  } finally {
+    window.clearTimeout(timeoutId);
   }
-  const rawUser = (dataObj.user && typeof dataObj.user === 'object'
+
+  let res: Record<string, unknown> | null = null;
+  if (text.trim()) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        res = parsed as Record<string, unknown>;
+      }
+    } catch {
+      res = null;
+    }
+  }
+
+  if (response.status !== 200) {
+    const serverMsg =
+      res && typeof res.error === 'string' && res.error.trim()
+        ? res.error
+        : res && typeof res.message === 'string' && res.message.trim()
+        ? res.message
+        : !res
+        ? `HTTP ${response.status}: Respons server tidak valid (bukan JSON).`
+        : response.status === 401 || response.status === 403
+        ? 'Email atau kata sandi salah.'
+        : `Gagal masuk (HTTP ${response.status}).`;
+    throw new ApiError(response.status, serverMsg);
+  }
+
+  if (!res) {
+    throw new ApiError(200, 'Respons server tidak valid (bukan JSON).');
+  }
+
+  const dataObj = (res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+    ? res.data
+    : res) as Record<string, unknown>;
+
+  const isOk = res.ok === true || dataObj.ok === true;
+  if (!isOk) {
+    const serverMsg =
+      (typeof res.error === 'string' && res.error.trim() && res.error) ||
+      (typeof res.message === 'string' && res.message.trim() && res.message) ||
+      (typeof dataObj.error === 'string' && dataObj.error.trim() && dataObj.error) ||
+      (typeof dataObj.message === 'string' && dataObj.message.trim() && dataObj.message) ||
+      'Login gagal: respons server tidak valid.';
+    throw new ApiError(200, serverMsg);
+  }
+
+  const rawToken = dataObj.token ?? dataObj.access_token;
+  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!token) {
+    throw new ApiError(200, 'Server tidak mengembalikan token autentikasi.');
+  }
+
+  const rawUser = (dataObj.user && typeof dataObj.user === 'object' && !Array.isArray(dataObj.user)
     ? dataObj.user
     : null) as AuthUser | null;
-  return {token, user: rawUser};
+  return {ok: true, token, user: rawUser};
 }
 
 export async function registerUser(
@@ -285,6 +387,7 @@ export async function registerUser(
 ): Promise<AuthResponse> {
   const res = await requestJson<Record<string, unknown>>('/auth.php', {
     method: 'POST',
+    timeoutMs: AUTH_TIMEOUT_MS,
     body: {
       action: 'register',
       display_name: displayName.trim(),
@@ -297,20 +400,22 @@ export async function registerUser(
     string,
     unknown
   >;
-  const token = String(dataObj.token ?? dataObj.access_token ?? '');
+  const rawToken = dataObj.token ?? dataObj.access_token;
+  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
   if (!token) {
     throw new ApiError(401, 'Pendaftaran berhasil, silakan masuk dengan akun Anda.');
   }
   const rawUser = (dataObj.user && typeof dataObj.user === 'object'
     ? dataObj.user
     : null) as AuthUser | null;
-  return {token, user: rawUser};
+  return {ok: res.ok === true || dataObj.ok === true || Boolean(token), token, user: rawUser};
 }
 
 export async function verifySession(token: string): Promise<AuthUser | null> {
   const res = await requestJson<Record<string, unknown>>('/auth.php?action=me', {
     method: 'GET',
     token,
+    timeoutMs: AUTH_TIMEOUT_MS,
   });
   const dataObj = (res.data && typeof res.data === 'object' ? res.data : res) as Record<
     string,
