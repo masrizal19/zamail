@@ -5,6 +5,8 @@ import {
   MailCategory,
   MailFolder,
   MailItem,
+  ProfileSettings,
+  PublicUserProfile,
 } from '../types';
 
 const DEFAULT_API_BASE_URL = 'https://api.zamail.web.id/api';
@@ -440,6 +442,7 @@ export async function logoutUser(token: string): Promise<void> {
   await requestJson('/auth.php', {
     method: 'POST',
     token,
+    timeoutMs: 8000,
     body: {action: 'logout'},
   });
 }
@@ -747,6 +750,248 @@ export async function deleteApiKey(token: string, id: number | string): Promise<
     token,
   });
 }
+
+function resolveAvatarUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^(data:image\/|https?:\/\/)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/')) {
+    try {
+      const origin = new URL(API_BASE_URL).origin;
+      return `${origin}${trimmed}`;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+function normalizeRemoteProfile(res: Record<string, unknown>): Partial<ProfileSettings> | null {
+  const dataObj =
+    res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+      ? (res.data as Record<string, unknown>)
+      : res;
+  const raw =
+    dataObj.profile && typeof dataObj.profile === 'object' && !Array.isArray(dataObj.profile)
+      ? (dataObj.profile as Record<string, unknown>)
+      : dataObj.settings && typeof dataObj.settings === 'object' && !Array.isArray(dataObj.settings)
+      ? (dataObj.settings as Record<string, unknown>)
+      : res.profile && typeof res.profile === 'object' && !Array.isArray(res.profile)
+      ? (res.profile as Record<string, unknown>)
+      : res.settings && typeof res.settings === 'object' && !Array.isArray(res.settings)
+      ? (res.settings as Record<string, unknown>)
+      : dataObj.user && typeof dataObj.user === 'object' && !Array.isArray(dataObj.user)
+      ? (dataObj.user as Record<string, unknown>)
+      : dataObj;
+
+  const out: Partial<ProfileSettings> = {};
+  const namaRaw = raw.display_name ?? raw.nama ?? raw.name;
+  if (typeof namaRaw === 'string' && namaRaw.trim()) {
+    out.nama = namaRaw.trim();
+  }
+  const userRaw = raw.username ?? raw.user ?? raw.handle;
+  if (typeof userRaw === 'string') {
+    const clean = userRaw.trim().replace(/^@/, '').toLowerCase();
+    if (/^[a-z0-9._]{3,20}$/.test(clean)) {
+      out.user = clean;
+    }
+  }
+  const avatarRaw =
+    raw.avatar_url !== undefined
+      ? raw.avatar_url
+      : raw.avatar !== undefined
+      ? raw.avatar
+      : raw.foto !== undefined
+      ? raw.foto
+      : raw.photo_url;
+  const resolvedAvatar = resolveAvatarUrl(avatarRaw);
+  if (resolvedAvatar !== undefined) {
+    out.foto = resolvedAvatar;
+  }
+  if (raw.is_private !== undefined || raw.privat !== undefined) {
+    out.privat = toBool(raw.is_private ?? raw.privat, false);
+  }
+  if (raw.hide_otp !== undefined || raw.hideotp !== undefined) {
+    out.hideotp = toBool(raw.hide_otp ?? raw.hideotp, false);
+  }
+  if (raw.notif_enabled !== undefined || raw.notif !== undefined) {
+    out.notif = toBool(raw.notif_enabled ?? raw.notif, true);
+  }
+  if (raw.reduce_motion !== undefined || raw.calm !== undefined) {
+    out.calm = toBool(raw.reduce_motion ?? raw.calm, false);
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export async function fetchProfileSettings(
+  token: string
+): Promise<Partial<ProfileSettings> | null> {
+  const res = await requestJson<Record<string, unknown>>('/settings.php', {
+    method: 'GET',
+    token,
+    timeoutMs: AUTH_TIMEOUT_MS,
+  });
+  return normalizeRemoteProfile(res);
+}
+
+export async function saveProfileSettings(
+  token: string,
+  patch: Partial<ProfileSettings>
+): Promise<Partial<ProfileSettings> | null> {
+  const body: Record<string, unknown> = {action: 'update_profile'};
+  if (patch.nama !== undefined) {
+    body.display_name = patch.nama;
+    body.nama = patch.nama;
+  }
+  if (patch.user !== undefined) {
+    body.username = patch.user;
+    body.user = patch.user;
+  }
+  if (patch.foto !== undefined) {
+    body.avatar_url = patch.foto;
+    body.avatar = patch.foto;
+  }
+  if (patch.privat !== undefined) {
+    body.is_private = patch.privat;
+    body.privat = patch.privat;
+  }
+  if (patch.hideotp !== undefined) {
+    body.hide_otp = patch.hideotp;
+    body.hideotp = patch.hideotp;
+  }
+  if (patch.notif !== undefined) {
+    body.notif_enabled = patch.notif;
+    body.notif = patch.notif;
+  }
+  if (patch.calm !== undefined) {
+    body.reduce_motion = patch.calm;
+    body.calm = patch.calm;
+  }
+
+  try {
+    const res = await requestJson<Record<string, unknown>>('/settings.php', {
+      method: 'PATCH',
+      token,
+      timeoutMs: AUTH_TIMEOUT_MS,
+      body,
+    });
+    return normalizeRemoteProfile(res);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 405) {
+      const res = await requestJson<Record<string, unknown>>('/settings.php', {
+        method: 'POST',
+        token,
+        timeoutMs: AUTH_TIMEOUT_MS,
+        body,
+      });
+      return normalizeRemoteProfile(res);
+    }
+    throw err;
+  }
+}
+
+export async function uploadProfileAvatar(
+  token: string,
+  blob: Blob | null,
+  dataUrl: string
+): Promise<Partial<ProfileSettings> | null> {
+  if (blob) {
+    try {
+      const fd = new FormData();
+      fd.append('action', 'upload_avatar');
+      fd.append('avatar', blob, 'avatar.jpg');
+      fd.append('file', blob, 'avatar.jpg');
+      const res = await requestJson<Record<string, unknown>>('/settings.php', {
+        method: 'POST',
+        token,
+        timeoutMs: AUTH_TIMEOUT_MS,
+        formData: fd,
+      });
+      return normalizeRemoteProfile(res);
+    } catch {
+      // Fallback to JSON PATCH/POST if server expects data URL payload
+    }
+  }
+  return saveProfileSettings(token, {foto: dataUrl});
+}
+
+export async function fetchPublicProfile(
+  token: string,
+  input: string
+): Promise<PublicUserProfile> {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    throw new ApiError(400, 'Masukkan @username atau email pengguna.');
+  }
+  const params = new URLSearchParams();
+  if (trimmed.includes('@') && !trimmed.startsWith('@')) {
+    params.set('email', trimmed.toLowerCase());
+  } else {
+    params.set('username', trimmed.replace(/^@/, '').toLowerCase());
+  }
+
+  const res = await requestJson<Record<string, unknown>>(
+    `/profile.php?${params.toString()}`,
+    {
+      method: 'GET',
+      token: token || undefined,
+      timeoutMs: AUTH_TIMEOUT_MS,
+    }
+  );
+
+  const dataObj =
+    res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+      ? (res.data as Record<string, unknown>)
+      : res;
+  const raw =
+    dataObj.profile && typeof dataObj.profile === 'object' && !Array.isArray(dataObj.profile)
+      ? (dataObj.profile as Record<string, unknown>)
+      : dataObj.user && typeof dataObj.user === 'object' && !Array.isArray(dataObj.user)
+      ? (dataObj.user as Record<string, unknown>)
+      : dataObj;
+
+  const isPrivate = toBool(raw.is_private ?? raw.privat ?? dataObj.is_private, false);
+  const displayNameRaw = raw.display_name ?? raw.nama ?? raw.name;
+  const displayName =
+    typeof displayNameRaw === 'string' && displayNameRaw.trim()
+      ? displayNameRaw.trim()
+      : isPrivate
+      ? 'Profil privat'
+      : trimmed.replace(/^@/, '');
+
+  const avatarUrl = resolveAvatarUrl(
+    raw.avatar_url ?? raw.avatar ?? raw.foto ?? raw.photo_url
+  );
+
+  if (isPrivate) {
+    return {
+      display_name: displayName,
+      avatar_url: avatarUrl || undefined,
+      is_private: true,
+    };
+  }
+
+  const usernameRaw = raw.username ?? raw.user ?? raw.handle;
+  const emailRaw = raw.email;
+  const bioRaw = raw.bio ?? raw.about;
+  const joinedRaw = raw.created_at ?? raw.joined_at;
+
+  return {
+    display_name: displayName,
+    username:
+      typeof usernameRaw === 'string' && usernameRaw.trim()
+        ? usernameRaw.trim().replace(/^@/, '')
+        : undefined,
+    email: typeof emailRaw === 'string' && emailRaw.trim() ? emailRaw.trim() : undefined,
+    avatar_url: avatarUrl || undefined,
+    is_private: false,
+    bio: typeof bioRaw === 'string' && bioRaw.trim() ? bioRaw.trim() : undefined,
+    joined_at: typeof joinedRaw === 'string' && joinedRaw.trim() ? joinedRaw.trim() : undefined,
+  };
+}
+
 
 export async function testIngest(
   apiKey: string,

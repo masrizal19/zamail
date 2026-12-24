@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {getAvatarInitial} from '../data';
-import {ProfileSettings, SettingsTab} from '../types';
+import {ProfileSettings, PublicUserProfile, SettingsTab} from '../types';
 import {PathIcon} from './Icons';
 
 const TABS: Array<{id: SettingsTab; label: string; path: string}> = [
@@ -34,7 +34,6 @@ const TABS: Array<{id: SettingsTab; label: string; path: string}> = [
 const PEN_PATH = 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3';
 const CAM_PATH = 'M4 7h4l2-3h4l2 3h4v13H4zM12 17a4 4 0 100-8 4 4 0 000 8z';
 const LOGOUT_PATH = 'M10 4H5v16h5M15 8l4 4-4 4M19 12H9';
-const KEY_PATH = 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4';
 
 interface ProfileSystemProps {
   profile: ProfileSettings;
@@ -42,12 +41,17 @@ interface ProfileSystemProps {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   goodbyeOpen: boolean;
-  onUpdateProfile: (next: ProfileSettings, toastMessage?: string) => boolean;
+  onUpdateProfile: (
+    next: ProfileSettings,
+    toastMessage?: string,
+    syncServer?: boolean
+  ) => boolean;
+  onUploadAvatar: (blob: Blob | null, dataUrl: string) => void;
+  onLookupProfile: (query: string) => Promise<PublicUserProfile>;
   onCloseMenu: (restoreFocus?: boolean) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onCloseSettings: () => void;
   onChangeTab: (tab: SettingsTab) => void;
-  onOpenApiModal: (tab?: 'auth' | 'ingest') => void;
   onAskLogout: () => void;
   onReenterLogin: () => void;
   onToast: (message: string) => void;
@@ -60,11 +64,12 @@ export function ProfileSystem({
   settingsTab,
   goodbyeOpen,
   onUpdateProfile,
+  onUploadAvatar,
+  onLookupProfile,
   onCloseMenu,
   onOpenSettings,
   onCloseSettings,
   onChangeTab,
-  onOpenApiModal,
   onAskLogout,
   onReenterLogin,
   onToast,
@@ -73,6 +78,10 @@ export function ProfileSystem({
   const [editing, setEditing] = useState<'' | 'user' | 'nama'>('');
   const [editValue, setEditValue] = useState('');
   const [avatarGlow, setAvatarGlow] = useState(false);
+  const [lookupInput, setLookupInput] = useState('');
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+  const [lookedUp, setLookedUp] = useState<PublicUserProfile | null>(null);
 
   const menuRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -306,7 +315,14 @@ export function ProfileSystem({
       }
       URL.revokeObjectURL(objectUrl);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-      const ok = onUpdateProfile({...profile, foto: dataUrl});
+      const ok = onUpdateProfile({...profile, foto: dataUrl}, undefined, false);
+      canvas.toBlob(
+        (blob) => {
+          onUploadAvatar(blob, dataUrl);
+        },
+        'image/jpeg',
+        0.85
+      );
       if (settingsOpen) {
         setAvatarGlow(false);
         window.requestAnimationFrame(() => {
@@ -318,6 +334,28 @@ export function ProfileSystem({
       onToast(ok ? 'Foto profil diperbarui' : 'Foto berubah, tapi tidak tersimpan permanen');
     };
     img.src = objectUrl;
+  };
+
+  const handleLookupSubmit = async () => {
+    const q = lookupInput.trim();
+    if (!q) {
+      setLookupError('Masukkan @username atau email.');
+      setLookedUp(null);
+      return;
+    }
+    setLookupBusy(true);
+    setLookupError('');
+    setLookedUp(null);
+    try {
+      const result = await onLookupProfile(q);
+      setLookedUp(result);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message ? err.message : 'Profil tidak ditemukan.';
+      setLookupError(msg);
+    } finally {
+      setLookupBusy(false);
+    }
   };
 
   const activeTabMeta = TABS.find((t) => t.id === settingsTab) ?? TABS[1];
@@ -425,16 +463,6 @@ export function ProfileSystem({
         <button
           type="button"
           role="menuitem"
-          onClick={() => {
-            onCloseMenu(false);
-            onOpenApiModal('ingest');
-          }}
-        >
-          <PathIcon d={KEY_PATH} /> Akun &amp; API
-        </button>
-        <button
-          type="button"
-          role="menuitem"
           className="out"
           onClick={() => {
             onCloseMenu(false);
@@ -538,6 +566,86 @@ export function ProfileSystem({
                   </div>
                   {renderFieldRow('user', 'Tautan profil', `zamail.app/@${profile.user}`)}
                   {renderFieldRow('nama', 'Nama tampilan', profile.nama)}
+                  <div className="r">
+                    <div>
+                      Lihat profil lain
+                      <small>Cari @username atau email @zamail.web.id</small>
+                    </div>
+                    <div className="val">
+                      <input
+                        type="text"
+                        placeholder="@username"
+                        aria-label="Cari profil pengguna lain"
+                        value={lookupInput}
+                        onChange={(e) => setLookupInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleLookupSubmit();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="soft"
+                        disabled={lookupBusy}
+                        onClick={() => void handleLookupSubmit()}
+                      >
+                        {lookupBusy ? '...' : 'Lihat'}
+                      </button>
+                    </div>
+                  </div>
+                  {lookupError && (
+                    <div className="r">
+                      <div>
+                        <small style={{color: '#b4233a'}}>{lookupError}</small>
+                      </div>
+                    </div>
+                  )}
+                  {lookedUp && (
+                    <div className="r">
+                      <div style={{display: 'flex', alignItems: 'center', gap: '12px'}}>
+                        <div
+                          className="avbtn ava"
+                          aria-hidden="true"
+                          style={
+                            !lookedUp.is_private && lookedUp.avatar_url
+                              ? {backgroundImage: `url("${lookedUp.avatar_url}")`}
+                              : undefined
+                          }
+                        >
+                          {!lookedUp.is_private && lookedUp.avatar_url
+                            ? ''
+                            : lookedUp.is_private
+                            ? '•'
+                            : getAvatarInitial(lookedUp.display_name)}
+                        </div>
+                        <div>
+                          {lookedUp.is_private ? 'Profil privat' : lookedUp.display_name}
+                          <small>
+                            {lookedUp.is_private
+                              ? 'Pengguna ini menyembunyikan detail profilnya.'
+                              : lookedUp.username
+                              ? `@${lookedUp.username}${lookedUp.email ? ` · ${lookedUp.email}` : ''}`
+                              : lookedUp.email || 'Akun ZAMAIL'}
+                          </small>
+                          {!lookedUp.is_private && lookedUp.bio && (
+                            <small>{lookedUp.bio}</small>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="soft"
+                        onClick={() => {
+                          setLookedUp(null);
+                          setLookupError('');
+                        }}
+                      >
+                        Tutup
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -548,22 +656,6 @@ export function ProfileSystem({
                     'Samarkan kode OTP',
                     'Kode diburamkan, tombol salin tetap bisa dipakai'
                   )}
-                  <div className="r">
-                    <div>
-                      Pengaturan API &amp; Ingest
-                      <small>Kelola Bearer Token dan X-API-Key</small>
-                    </div>
-                    <button
-                      type="button"
-                      className="soft"
-                      onClick={() => {
-                        onCloseSettings();
-                        onOpenApiModal('ingest');
-                      }}
-                    >
-                      Buka
-                    </button>
-                  </div>
                   <div className="r">
                     <div>
                       Sesi di browser ini

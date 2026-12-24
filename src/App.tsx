@@ -31,6 +31,8 @@ import {
   deleteItemPermanently,
   fetchApiKeys,
   fetchItems,
+  fetchProfileSettings,
+  fetchPublicProfile,
   ItemPatchPayload,
   loginUser,
   logoutUser,
@@ -38,8 +40,10 @@ import {
   patchItem,
   registerUser,
   saveMessage,
+  saveProfileSettings,
   testIngest,
   toggleApiKeyActive,
+  uploadProfileAvatar,
   verifySession,
 } from './lib/api';
 import {putFile} from './lib/attachments';
@@ -135,11 +139,18 @@ export default function App() {
     setUser(null);
     setMail([]);
     setApiKeys([]);
+    setActiveApiKey('');
+    saveApiKey('');
+    setReadIds([]);
+    setSelectedApp('');
+    setQuery('');
+    setUnreadOnly(false);
     setCurrentId(null);
     setDrawerOpen(false);
     setModal({type: 'none'});
     setProfileMenuAnchor(null);
     setSettingsOpen(false);
+    setGoodbyeOpen(false);
     document.body.classList.remove('leave');
     if (redirectToLogin) {
       window.location.hash = 'login';
@@ -161,14 +172,70 @@ export default function App() {
     }
   }, [settingsOpen, goodbyeOpen]);
 
+  const mergeRemoteProfile = useCallback(
+    (remote: Partial<ProfileSettings> | null) => {
+      if (!remote) return;
+      setProfile((prev) => {
+        const merged: ProfileSettings = {
+          nama: remote.nama ?? prev.nama,
+          user: remote.user ?? prev.user,
+          foto: remote.foto !== undefined ? remote.foto : prev.foto,
+          privat: remote.privat ?? prev.privat,
+          hideotp: remote.hideotp ?? prev.hideotp,
+          notif: remote.notif ?? prev.notif,
+          calm: remote.calm ?? prev.calm,
+        };
+        saveProfile(merged);
+        return merged;
+      });
+    },
+    []
+  );
+
   const handleUpdateProfile = useCallback(
-    (next: ProfileSettings, toastMessage?: string): boolean => {
+    (next: ProfileSettings, toastMessage?: string, syncServer = true): boolean => {
       setProfile(next);
       const ok = saveProfile(next);
       if (toastMessage) showToast(toastMessage);
+      if (syncServer && token) {
+        void saveProfileSettings(token, {
+          nama: next.nama,
+          user: next.user,
+          foto: next.foto !== profile.foto ? next.foto : undefined,
+          privat: next.privat,
+          hideotp: next.hideotp,
+          notif: next.notif,
+          calm: next.calm,
+        })
+          .then((remote) => {
+            mergeRemoteProfile(remote);
+          })
+          .catch(() => {
+            // Keep local preference if server sync fails temporarily
+          });
+      }
       return ok;
     },
-    [showToast]
+    [mergeRemoteProfile, profile.foto, showToast, token]
+  );
+
+  const handleUploadAvatar = useCallback(
+    (blob: Blob | null, dataUrl: string) => {
+      if (!token) return;
+      void uploadProfileAvatar(token, blob, dataUrl)
+        .then((remote) => {
+          mergeRemoteProfile(remote);
+        })
+        .catch(() => {
+          showToast('Foto tersimpan lokal, gagal sinkron ke server');
+        });
+    },
+    [mergeRemoteProfile, showToast, token]
+  );
+
+  const handleLookupProfile = useCallback(
+    (target: string) => fetchPublicProfile(token, target),
+    [token]
   );
 
   const handleOpenProfileMenu = useCallback(
@@ -190,13 +257,21 @@ export default function App() {
     }
   }, []);
 
-  const handleOpenSettings = useCallback((tab: SettingsTab = 'profil') => {
-    setProfileMenuAnchor(null);
-    setDrawerOpen(false);
-    setModal({type: 'none'});
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-  }, []);
+  const handleOpenSettings = useCallback(
+    (tab: SettingsTab = 'profil') => {
+      setProfileMenuAnchor(null);
+      setDrawerOpen(false);
+      setModal({type: 'none'});
+      setSettingsTab(tab);
+      setSettingsOpen(true);
+      if (token) {
+        void fetchProfileSettings(token)
+          .then((remote) => mergeRemoteProfile(remote))
+          .catch(() => undefined);
+      }
+    },
+    [mergeRemoteProfile, token]
+  );
 
   const handleCloseSettings = useCallback(() => {
     setSettingsOpen(false);
@@ -259,15 +334,23 @@ export default function App() {
         }
         setMail(items);
         try {
-          const settings = await fetchApiKeys(activeToken);
-          setApiKeys(settings.keys);
-          const firstFullKey = settings.keys.find((k) => k.is_active && k.key)?.key;
-          if (firstFullKey && !loadApiKey()) {
-            setActiveApiKey(firstFullKey);
-            saveApiKey(firstFullKey);
+          const [settings, remoteProfile] = await Promise.all([
+            fetchApiKeys(activeToken).catch(() => null),
+            fetchProfileSettings(activeToken).catch(() => null),
+          ]);
+          if (settings) {
+            setApiKeys(settings.keys);
+            const firstFullKey = settings.keys.find((k) => k.is_active && k.key)?.key;
+            if (firstFullKey && !loadApiKey()) {
+              setActiveApiKey(firstFullKey);
+              saveApiKey(firstFullKey);
+            }
+          }
+          if (remoteProfile) {
+            mergeRemoteProfile(remoteProfile);
           }
         } catch {
-          // settings.php optional if user has no keys yet
+          // settings.php optional if user has no keys/settings yet
         }
         return items;
       } catch (err) {
@@ -901,7 +984,7 @@ export default function App() {
       clearLocalSession(true);
       setApiError('');
       setBusy(false);
-      setGoodbyeOpen(true);
+      setGoodbyeOpen(false);
       showToast('Berhasil keluar');
     }
   };
@@ -994,7 +1077,7 @@ export default function App() {
           style={{marginTop: '12px'}}
           onClick={() => setModal({type: 'account', tab: 'auth'})}
         >
-          Masuk / Pengaturan API
+          Masuk kembali
         </button>
       )}
     </div>
@@ -1017,14 +1100,12 @@ export default function App() {
       settingsTab={settingsTab}
       goodbyeOpen={goodbyeOpen}
       onUpdateProfile={handleUpdateProfile}
+      onUploadAvatar={handleUploadAvatar}
+      onLookupProfile={handleLookupProfile}
       onCloseMenu={handleCloseProfileMenu}
       onOpenSettings={handleOpenSettings}
       onCloseSettings={handleCloseSettings}
       onChangeTab={setSettingsTab}
-      onOpenApiModal={(tab = 'ingest') => {
-        setDrawerOpen(false);
-        setModal({type: 'account', tab});
-      }}
       onAskLogout={handleAskLogout}
       onReenterLogin={handleReenterLogin}
       onToast={showToast}

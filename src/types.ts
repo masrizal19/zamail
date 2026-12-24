@@ -72,6 +72,16 @@ export interface ProfileSettings {
   calm: boolean;
 }
 
+export interface PublicUserProfile {
+  display_name: string;
+  username?: string;
+  email?: string;
+  avatar_url?: string;
+  is_private: boolean;
+  bio?: string;
+  joined_at?: string;
+}
+
 export type SettingsTab = 'umum' | 'profil' | 'aman' | 'notif' | 'paket';
 
 export interface ApiKeyRecord {
