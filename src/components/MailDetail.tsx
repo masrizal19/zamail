@@ -37,8 +37,13 @@ function HydratedAttachment({file, token}: HydratedAttachmentProps) {
           if (active) setUrl(srvUrl);
           return;
         } catch {
-          // Fallback to IndexedDB cache if offline or unavailable
+          // Fallback to direct server URL or IndexedDB cache
         }
+      }
+
+      if (file.url && /^https?:\/\//i.test(file.url)) {
+        if (active) setUrl(file.url);
+        return;
       }
 
       if (file.k) {
@@ -57,10 +62,16 @@ function HydratedAttachment({file, token}: HydratedAttachmentProps) {
     return () => {
       active = false;
     };
-  }, [file.id, file.k, token]);
+  }, [file.id, file.k, file.url, token]);
 
   const [emoji, label] = fileKind(file);
   const mediaType = file.type.split('/')[0];
+  const isImage =
+    mediaType === 'image' || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name);
+  const isAudio =
+    mediaType === 'audio' || /\.(mp3|wav|ogg|m4a|flac)$/i.test(file.name);
+  const isVideo =
+    mediaType === 'video' || /\.(mp4|webm|mov|mkv)$/i.test(file.name);
 
   return (
     <div className="att">
@@ -72,13 +83,18 @@ function HydratedAttachment({file, token}: HydratedAttachmentProps) {
         </small>
       </span>
       {url && (
-        <a href={url} download={file.name}>
-          Unduh
+        <a
+          href={url}
+          download={file.name}
+          target={/^https?:\/\//i.test(url) ? '_blank' : undefined}
+          rel={/^https?:\/\//i.test(url) ? 'noopener noreferrer' : undefined}
+        >
+          {isImage ? 'Lihat' : 'Unduh'}
         </a>
       )}
-      {url && mediaType === 'image' && <img src={url} alt={file.name} />}
-      {url && mediaType === 'audio' && <audio src={url} controls preload="metadata" />}
-      {url && mediaType === 'video' && <video src={url} controls preload="metadata" />}
+      {url && isImage && <img src={url} alt={file.name} />}
+      {url && isAudio && <audio src={url} controls preload="metadata" />}
+      {url && isVideo && <video src={url} controls preload="metadata" />}
     </div>
   );
 }
@@ -278,7 +294,11 @@ export function MailDetail({
   };
 
   const safeLinks = (mail.links ?? []).filter((u) => /^https?:\/\//i.test(u));
-  const hasAttachments = Boolean((mail.files && mail.files.length > 0) || safeLinks.length > 0);
+  const mailAttachments =
+    mail.attachments && mail.attachments.length > 0
+      ? mail.attachments
+      : mail.files ?? [];
+  const hasAttachments = Boolean(mailAttachments.length > 0 || safeLinks.length > 0);
 
   return (
     <section id="detail" ref={detailRef} className={isFresh ? 'in' : ''}>
@@ -478,9 +498,9 @@ export function MailDetail({
             <>
               <hr />
               <div className="atts">
-                {(mail.files ?? []).map((file) => (
+                {mailAttachments.map((file, idx) => (
                   <HydratedAttachment
-                    key={file.id !== undefined ? `srv-${file.id}` : file.k}
+                    key={file.id !== undefined ? `srv-${file.id}` : file.url || file.k || idx}
                     file={file}
                     token={token}
                   />

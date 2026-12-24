@@ -249,11 +249,12 @@ export function Modals({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [suggestOpen]);
 
-  const selectSuggestion = (item: PublicUserProfile) => {
-    if (!isSuggestionSelectable(item) || !item.email) return;
+  const selectRecipient = (email: string) => {
+    const clean = email.trim();
+    if (!clean) return;
     suggestAbortRef.current?.abort();
     setSuppressSuggest(true);
-    setTo(item.email);
+    setTo(clean);
     setSuggestions([]);
     setSuggestOpen(false);
     setActiveSuggestIdx(-1);
@@ -428,6 +429,10 @@ export function Modals({
                     setSuggestOpen(true);
                   }
                 }}
+                onBlur={() => {
+                  setSuggestOpen(false);
+                  setActiveSuggestIdx(-1);
+                }}
                 onKeyDown={(e) => {
                   if (suggestOpen && suggestions.length > 0) {
                     if (e.key === 'ArrowDown') {
@@ -442,9 +447,9 @@ export function Modals({
                     }
                     if (e.key === 'Enter' && activeSuggestIdx >= 0) {
                       const target = suggestions[activeSuggestIdx];
-                      if (target && isSuggestionSelectable(target)) {
+                      if (target && isSuggestionSelectable(target) && target.email) {
                         e.preventDefault();
-                        selectSuggestion(target);
+                        selectRecipient(target.email);
                         return;
                       }
                     }
@@ -493,11 +498,13 @@ export function Modals({
                         }`}
                         onMouseDown={(e) => {
                           e.preventDefault();
+                          if (selectable && item.email) {
+                            selectRecipient(item.email);
+                          }
                         }}
                         onMouseEnter={() => {
                           if (selectable) setActiveSuggestIdx(idx);
                         }}
-                        onClick={() => selectSuggestion(item)}
                       >
                         <span
                           className="to-ava ava"

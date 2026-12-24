@@ -20,6 +20,7 @@ export interface AttachmentFileMeta {
   name: string;
   type: string;
   size: number;
+  url?: string;
 }
 
 export interface DraftAttachmentFile {
@@ -29,6 +30,7 @@ export interface DraftAttachmentFile {
   type: string;
   size: number;
   blob?: Blob;
+  url?: string;
 }
 
 export interface MailItem {
@@ -51,6 +53,7 @@ export interface MailItem {
   recipient?: string;
   delivered_internal?: boolean;
   files?: AttachmentFileMeta[];
+  attachments?: AttachmentFileMeta[];
   links?: string[];
 }
 

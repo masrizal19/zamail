@@ -208,19 +208,63 @@ function normalizeCategory(val: unknown, folder?: string): MailCategory {
   return 'otp';
 }
 
+function resolveAttachmentUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/')) {
+    try {
+      const origin = new URL(API_BASE_URL).origin;
+      return `${origin}${trimmed}`;
+    } catch {
+      return undefined;
+    }
+  }
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) return undefined;
+  return apiUrl(trimmed);
+}
+
 function normalizeAttachment(raw: Record<string, unknown>): AttachmentFileMeta {
+  const rawId = raw.id ?? raw.attachment_id;
   const id =
-    raw.id !== undefined && raw.id !== null && String(raw.id).trim() !== ''
-      ? (raw.id as number | string)
+    rawId !== undefined && rawId !== null && String(rawId).trim() !== ''
+      ? (rawId as number | string)
       : undefined;
-  const k = String(raw.k ?? raw.key ?? (id !== undefined ? `srv-${id}` : ''));
+  const url = resolveAttachmentUrl(
+    raw.url ?? raw.download_url ?? raw.file_url ?? raw.path
+  );
+  const name = String(
+    raw.name ?? raw.original_name ?? raw.file_name ?? raw.filename ?? 'file'
+  );
+  const type = String(
+    raw.type ?? raw.mime_type ?? raw.mime ?? 'application/octet-stream'
+  );
+  const size = Number(raw.size ?? raw.file_size ?? 0);
+  const k = String(
+    raw.k ?? raw.key ?? (id !== undefined ? `srv-${id}` : url || name)
+  );
   return {
     id,
     k,
-    name: String(raw.name ?? raw.original_name ?? raw.filename ?? 'file'),
-    type: String(raw.type ?? raw.mime_type ?? raw.mime ?? 'application/octet-stream'),
-    size: Number(raw.size ?? raw.file_size ?? 0),
+    name,
+    type,
+    size: Number.isFinite(size) ? size : 0,
+    url,
   };
+}
+
+function parseArrayField(rawVal: unknown): unknown[] | null {
+  if (Array.isArray(rawVal)) return rawVal;
+  if (typeof rawVal === 'string' && rawVal.trim()) {
+    try {
+      const parsed = JSON.parse(rawVal);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function normalizeMailItem(raw: Record<string, unknown>): MailItem {
@@ -229,27 +273,17 @@ export function normalizeMailItem(raw: Record<string, unknown>): MailItem {
   const amtRaw = raw.amt ?? raw.amount;
   const pRaw = raw.p ?? raw.progress;
 
-  const filesRaw = raw.files ?? raw.attachments;
-  const linksRaw = raw.links;
-  let parsedLinks: string[] | undefined;
-  if (Array.isArray(linksRaw)) {
-    parsedLinks = linksRaw.map((l) => String(l)).filter((l) => /^https?:\/\//i.test(l));
-  } else if (typeof linksRaw === 'string' && linksRaw.trim()) {
-    try {
-      const arr = JSON.parse(linksRaw);
-      if (Array.isArray(arr)) {
-        parsedLinks = arr.map((l) => String(l)).filter((l) => /^https?:\/\//i.test(l));
-      }
-    } catch {
-      parsedLinks = undefined;
-    }
-  }
+  const filesRaw = parseArrayField(raw.attachments) ?? parseArrayField(raw.files);
+  const linksRaw = parseArrayField(raw.links);
+  const parsedLinks = linksRaw
+    ? linksRaw.map((l) => String(l)).filter((l) => /^https?:\/\//i.test(l))
+    : undefined;
 
-  const files = Array.isArray(filesRaw)
+  const files = filesRaw
     ? filesRaw
         .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
         .map(normalizeAttachment)
-        .filter((f) => Boolean(f.k || f.id !== undefined))
+        .filter((f) => Boolean(f.id !== undefined || f.url || f.k))
     : undefined;
 
   const isDel = toBool(raw.del ?? raw.is_deleted, rawFolder === 'trash');
@@ -300,6 +334,7 @@ export function normalizeMailItem(raw: Record<string, unknown>): MailItem {
     delivered_internal:
       deliveredRaw !== undefined && deliveredRaw !== null ? toBool(deliveredRaw) : undefined,
     files: files && files.length > 0 ? files : undefined,
+    attachments: files && files.length > 0 ? files : undefined,
     links: parsedLinks && parsedLinks.length > 0 ? parsedLinks : undefined,
   };
 }
@@ -590,70 +625,139 @@ export interface SaveMessageInput {
   subject: string;
   body: string;
   links: string[];
-  files: Array<{name: string; type: string; size: number; blob?: Blob}>;
+  files: Array<{
+    id?: number | string;
+    k?: string;
+    name: string;
+    type: string;
+    size: number;
+    blob?: Blob;
+    url?: string;
+  }>;
   cat?: MailCategory;
 }
 
 export interface SaveMessageResult {
   item: MailItem | null;
   delivered_internal: boolean;
+  message?: string;
+  attachments: AttachmentFileMeta[];
+}
+
+export async function uploadAttachment(
+  token: string,
+  file: {name: string; type: string; size: number; blob: Blob}
+): Promise<AttachmentFileMeta> {
+  const fd = new FormData();
+  fd.append('file', file.blob, file.name);
+  const res = await requestJson<Record<string, unknown>>('/attachment.php', {
+    method: 'POST',
+    token,
+    timeoutMs: 30000,
+    cache: 'no-store',
+    formData: fd,
+  });
+
+  const dataObj = asObj(res.data) ?? res;
+  const attObj =
+    asObj(dataObj.attachment) ??
+    asObj(res.attachment) ??
+    asObj(dataObj.file) ??
+    asObj(res.file) ??
+    dataObj;
+
+  const normalized = normalizeAttachment({
+    ...attObj,
+    id:
+      attObj.id ??
+      attObj.attachment_id ??
+      dataObj.attachment_id ??
+      dataObj.id ??
+      res.attachment_id ??
+      res.id,
+    name: attObj.name ?? attObj.original_name ?? attObj.file_name ?? file.name,
+    type: attObj.type ?? attObj.mime_type ?? attObj.mime ?? file.type,
+    size: attObj.size ?? attObj.file_size ?? file.size,
+  });
+
+  if (normalized.id === undefined && !normalized.url) {
+    throw new ApiError(500, `Gagal mengunggah lampiran "${file.name}".`);
+  }
+
+  return normalized;
 }
 
 export async function saveMessage(
   token: string,
   input: SaveMessageInput
 ): Promise<SaveMessageResult> {
-  const uploadableFiles = input.files.filter((f): f is {name: string; type: string; size: number; blob: Blob} =>
-    Boolean(f.blob)
-  );
+  const attachmentIds: Array<number | string> = [];
+  const uploadedAttachments: AttachmentFileMeta[] = [];
 
-  let res: Record<string, unknown>;
-  if (uploadableFiles.length > 0) {
-    const fd = new FormData();
-    fd.append('recipient', input.recipient);
-    fd.append('subject', input.subject);
-    fd.append('body', input.body);
-    fd.append('cat', input.cat ?? 'sent');
-    fd.append('links', JSON.stringify(input.links));
-    for (const file of uploadableFiles) {
-      fd.append('files[]', file.blob, file.name);
+  for (const file of input.files) {
+    if (file.blob) {
+      const uploaded = await uploadAttachment(token, {
+        name: file.name,
+        type: file.type,
+        size: file.size,
+        blob: file.blob,
+      });
+      uploadedAttachments.push(uploaded);
+      if (uploaded.id !== undefined) {
+        attachmentIds.push(uploaded.id);
+      }
+    } else if (file.id !== undefined && String(file.id).trim() !== '') {
+      attachmentIds.push(file.id);
+      uploadedAttachments.push({
+        id: file.id,
+        k: file.k || `srv-${file.id}`,
+        name: file.name,
+        type: file.type,
+        size: file.size,
+        url: file.url,
+      });
     }
-    res = await requestJson<Record<string, unknown>>('/save.php', {
-      method: 'POST',
-      token,
-      formData: fd,
-    });
-  } else {
-    res = await requestJson<Record<string, unknown>>('/save.php', {
-      method: 'POST',
-      token,
-      body: {
-        recipient: input.recipient,
-        subject: input.subject,
-        body: input.body,
-        cat: input.cat ?? 'sent',
-        links: input.links,
-      },
-    });
   }
 
+  const res = await requestJson<Record<string, unknown>>('/save.php', {
+    method: 'POST',
+    token,
+    cache: 'no-store',
+    body: {
+      recipient: input.recipient,
+      subject: input.subject,
+      body: input.body,
+      cat: input.cat ?? 'sent',
+      links: input.links,
+      attachment_ids: attachmentIds,
+    },
+  });
+
+  const dataObj = asObj(res.data);
   const rawItem: Record<string, unknown> | null =
-    res.item && typeof res.item === 'object'
-      ? (res.item as Record<string, unknown>)
-      : res.data && typeof res.data === 'object'
-      ? (res.data as Record<string, unknown>)
-      : null;
+    asObj(res.item) ??
+    asObj(dataObj?.item) ??
+    (dataObj && dataObj.id !== undefined ? dataObj : null);
 
   const deliveredInternal =
     res.delivered_internal !== undefined
       ? toBool(res.delivered_internal)
+      : dataObj?.delivered_internal !== undefined
+      ? toBool(dataObj.delivered_internal)
       : rawItem?.delivered_internal !== undefined
       ? toBool(rawItem.delivered_internal)
       : false;
 
+  const message =
+    (typeof dataObj?.message === 'string' && dataObj.message.trim()) ||
+    (typeof res.message === 'string' && res.message.trim()) ||
+    undefined;
+
   return {
     item: rawItem && rawItem.id !== undefined ? normalizeMailItem(rawItem) : null,
     delivered_internal: deliveredInternal,
+    message,
+    attachments: uploadedAttachments,
   };
 }
 

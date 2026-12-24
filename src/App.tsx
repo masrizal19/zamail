@@ -969,11 +969,22 @@ export default function App() {
       });
 
       if (result.item) {
+        const mergedAttachments =
+          result.item.attachments && result.item.attachments.length > 0
+            ? result.item.attachments
+            : result.item.files && result.item.files.length > 0
+            ? result.item.files
+            : result.attachments.length > 0
+            ? result.attachments
+            : localMetas.length > 0
+            ? localMetas
+            : undefined;
         setMail((prev) => [
           {
             ...result.item!,
             delivered_internal: result.delivered_internal,
-            files: result.item!.files ?? (localMetas.length > 0 ? localMetas : undefined),
+            files: mergedAttachments,
+            attachments: mergedAttachments,
             links: result.item!.links ?? (links.length > 0 ? links : undefined),
           },
           ...prev,
@@ -983,11 +994,7 @@ export default function App() {
       }
 
       setModal({type: 'none'});
-      showToast(
-        result.delivered_internal
-          ? 'Terkirim ke inbox internal @zamail.web.id'
-          : 'Email terkirim & tersimpan di Terkirim'
-      );
+      showToast(result.message || `Pesan berhasil dikirim ke ${to}`);
     } catch (err) {
       handleApiFailure(err, 'Gagal mengirim email.');
     } finally {
